@@ -64,7 +64,7 @@ enum Action {
     Write(Vec<u8>),
 }
 
-fn actions(events: &[Event], application_cursor: bool) -> Vec<Action> {
+fn actions(keys: &crate::menu::Keys, events: &[Event], application_cursor: bool) -> Vec<Action> {
     let mut result = Vec::new();
     let mut start = 0;
     for (index, event) in events.iter().enumerate() {
@@ -76,11 +76,11 @@ fn actions(events: &[Event], application_cursor: bool) -> Vec<Action> {
                 pressed: true,
                 modifiers,
                 ..
-            } if terminal_shortcut_modifier(*modifiers) => match key {
-                Key::A => Action::SelectAll,
-                Key::K => Action::ClearScreen,
-                Key::C => Action::Copy,
-                Key::V => Action::RequestPaste,
+            } => match keys.find(*key, *modifiers) {
+                Some(crate::menu::Action::Select) => Action::SelectAll,
+                Some(crate::menu::Action::Clear) => Action::ClearScreen,
+                Some(crate::menu::Action::Copy) => Action::Copy,
+                Some(crate::menu::Action::Paste) => Action::RequestPaste,
                 _ => continue,
             },
             _ => continue,
@@ -99,21 +99,14 @@ fn actions(events: &[Event], application_cursor: bool) -> Vec<Action> {
     result
 }
 
-fn terminal_shortcut_modifier(m: egui::Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
-        m.mac_cmd && !m.ctrl && !m.shift && !m.alt
-    } else {
-        m.ctrl && m.shift && !m.alt && !m.mac_cmd
-    }
-}
-
 pub fn handle(
+    keys: &crate::menu::Keys,
     ui: &egui::Ui,
     session: &terminal::Session,
     application_cursor: bool,
 ) -> std::io::Result<bool> {
     let mut changed = false;
-    for action in ui.input(|i| actions(&i.events, application_cursor)) {
+    for action in ui.input(|i| actions(keys, &i.events, application_cursor)) {
         match action {
             Action::Copy => {
                 if let Some(text) = session.selected_text() {
@@ -171,7 +164,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            actions(&[press(Key::K, shortcut), press(Key::K, Modifiers::CTRL)],false).as_slice(),
+            actions(&Default::default(),&[press(Key::K, shortcut), press(Key::K, Modifiers::CTRL)],false).as_slice(),
             [Action::ClearScreen, Action::Write(bytes)] if bytes == b"\x0b"
         ));
         let events = [
@@ -181,9 +174,11 @@ mod tests {
             Event::Paste("текст".into()),
             press(Key::C, Modifiers::CTRL),
         ];
-        assert!(matches!(actions(&events,false).as_slice(),
+        assert!(
+            matches!(actions(&Default::default(),&events,false).as_slice(),
             [Action::SelectAll,Action::Copy,Action::RequestPaste,Action::Paste(s),Action::Write(bytes)]
-            if s=="текст" && bytes==b"\x03"));
+            if s=="текст" && bytes==b"\x03")
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Панель табов и её команды. Индексы используются только для горячих клавиш.
-use egui::{Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Ui, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Ui, vec2};
 use tabs::Id;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,60 +12,6 @@ pub enum Command {
     Move(Id, Id),
 }
 
-fn shortcut(key: Key, m: Modifiers, active: Id) -> Option<Command> {
-    if m.alt {
-        return None;
-    }
-    if key == Key::Tab && m.ctrl && !m.mac_cmd {
-        return Some(Command::Cycle(m.shift));
-    }
-    let primary = if cfg!(target_os = "macos") {
-        m.mac_cmd && !m.ctrl
-    } else {
-        m.ctrl && !m.mac_cmd
-    };
-    if !primary || m.shift {
-        return None;
-    }
-    match key {
-        Key::T => Some(Command::New),
-        Key::W => Some(Command::Close(active)),
-        Key::Num0 if cfg!(target_os = "macos") => Some(Command::Number(9)),
-        _ => key
-            .name()
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=9).contains(n))
-            .map(|n| Command::Number(n - 1)),
-    }
-}
-
-pub fn shortcuts(ui: &Ui, active: Id) -> Vec<Command> {
-    let mut commands = Vec::new();
-    if ui.ctx().current_pass_index() == 0 {
-        ui.input_mut(|input| {
-            input.events.retain(|event| {
-                if let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    repeat,
-                    ..
-                } = event
-                    && let Some(command) = shortcut(*key, *modifiers, active)
-                {
-                    if !repeat || matches!(command, Command::Cycle(_)) {
-                        commands.push(command);
-                    }
-                    return false;
-                }
-                true
-            })
-        });
-    }
-    commands
-}
-
 #[derive(Default)]
 pub struct Bar {
     first: usize,
@@ -73,10 +19,11 @@ pub struct Bar {
     dragging: Option<Id>,
 }
 
-const HEIGHT: f32 = 34.0;
+pub const HEIGHT: f32 = 34.0;
 
+// Enter и пробел принадлежат PTY, даже сразу после щелчка по панели.
 fn button(ui: &Ui, rect: Rect, label: &str, tip: &str) -> bool {
-    let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with(label), Sense::CLICK);
     if response.hovered() {
         ui.painter()
             .rect_filled(rect.shrink(3.0), 5.0, ui.visuals().widgets.hovered.bg_fill);
@@ -88,7 +35,9 @@ fn button(ui: &Ui, rect: Rect, label: &str, tip: &str) -> bool {
         FontId::proportional(18.0),
         ui.visuals().text_color(),
     );
-    response.on_hover_text(tip).clicked()
+    response
+        .on_hover_text(tip)
+        .clicked_by(egui::PointerButton::Primary)
 }
 
 impl Bar {
@@ -146,8 +95,8 @@ impl Bar {
             );
             let mut body = rect;
             body.max.x = (rect.right() - 26.0).max(rect.left());
-            let response = ui.interact(body, ui.scope_id().with(id), Sense::click_and_drag());
-            if response.clicked() {
+            let response = ui.interact(body, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
+            if response.clicked_by(egui::PointerButton::Primary) {
                 action = Some(Command::Activate(id));
             }
             if response.drag_started() {
@@ -187,11 +136,7 @@ impl Bar {
             response.on_hover_text(title);
             let close_rect =
                 Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(20.0, 20.0));
-            let close = ui.interact(
-                close_rect,
-                ui.scope_id().with((id, "close")),
-                Sense::click(),
-            );
+            let close = ui.interact(close_rect, ui.scope_id().with((id, "close")), Sense::CLICK);
             if close.hovered() {
                 ui.painter().rect_filled(close_rect, 5.0, subtle);
             }
@@ -208,7 +153,7 @@ impl Bar {
                 } else {
                     "Close tab"
                 })
-                .clicked()
+                .clicked_by(egui::PointerButton::Primary)
             {
                 action = Some(Command::Close(id));
             }
@@ -222,31 +167,5 @@ impl Bar {
             action = Some(Command::Move(source, to));
         }
         action
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn tab_shortcuts() {
-        let id = tabs::Tabs::default().open(());
-        let primary = Modifiers {
-            ctrl: !cfg!(target_os = "macos"),
-            mac_cmd: cfg!(target_os = "macos"),
-            command: true,
-            ..Default::default()
-        };
-        assert_eq!(shortcut(Key::Num1, primary, id), Some(Command::Number(0)));
-        assert_eq!(
-            shortcut(Key::Num0, primary, id),
-            cfg!(target_os = "macos").then_some(Command::Number(9))
-        );
-        assert_eq!(shortcut(Key::W, primary, id), Some(Command::Close(id)));
-        assert_eq!(
-            shortcut(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT, id),
-            Some(Command::Cycle(true))
-        );
-        assert_eq!(shortcut(Key::C, Modifiers::CTRL, id), None);
     }
 }

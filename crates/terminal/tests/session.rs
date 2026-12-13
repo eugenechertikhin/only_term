@@ -199,3 +199,60 @@ fn background_session_and_inherited_directory() {
     first.write(b"echo active-$((3+5))\r").unwrap();
     wait_for(&first, |s| s.screen_text().contains("active-8"));
 }
+
+#[cfg(unix)]
+#[test]
+fn session_options_apply_without_restarting_shell() {
+    use terminal::{
+        Options,
+        screen::{CursorShape, Screen},
+    };
+    let mut prefs = Options {
+        history: 5,
+        term: "xterm".into(),
+        colorterm: "24bit".into(),
+        ..Default::default()
+    };
+    let mut session =
+        Session::configured(Shell::Bash, None, Size::new(80, 8, 8, 16), &prefs, || {}).unwrap();
+    session.write(b"unset HISTFILE; marker=running; for i in {1..25}; do echo $i; done; echo env-$TERM-$COLORTERM\r").unwrap();
+    wait_for(&session, |s| s.screen_text().contains("env-xterm-24bit"));
+    assert_eq!(session.history_lines(), 5);
+    prefs.history = 2;
+    prefs.cursor = CursorShape::Beam;
+    prefs.blink = true;
+    prefs.term = "vt100".into();
+    session.apply(&prefs);
+    assert_eq!(session.history_lines(), 2);
+    let mut screen = Screen::default();
+    screen.update(&session);
+    assert!(screen.blink);
+    assert_eq!(screen.cursor.unwrap().shape, CursorShape::Beam);
+    session.write(b"echo still-$marker-$TERM\r").unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().contains("still-running-xterm")
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_session_does_not_wait_for_slow_shell() {
+    use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+    let (lifetime, finished) = mpsc::channel::<()>();
+    let session = Session::start(Shell::Bash, None, Size::new(80, 24, 8, 16), move || {
+        let _keep_alive = &lifetime;
+    })
+    .unwrap();
+    // Сессия игнорирует HUP, но завершается сама даже при падении теста.
+    session
+        .write(b"unset HISTFILE; trap '' HUP; echo ready-$((20+2)); exec /bin/sleep 1\r")
+        .unwrap();
+    wait_for(&session, |s| s.screen_text().contains("ready-22"));
+    drop(session);
+    // Вызывающий поток уже свободен, пока PTY ещё ждёт shell.
+    assert_eq!(finished.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(5)),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}

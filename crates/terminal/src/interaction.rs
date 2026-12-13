@@ -116,7 +116,7 @@ impl Session {
     pub(crate) fn follow_input(&self) {
         let mut term = self.term.lock();
         term.selection = None;
-        if term.grid().display_offset() != 0 {
+        if self.follow && term.grid().display_offset() != 0 {
             term.scroll_display(Scroll::Bottom);
         }
     }
@@ -125,7 +125,8 @@ impl Session {
         if text.is_empty() {
             return Ok(());
         }
-        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let bracketed =
+            self.bracketed && self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         self.write(paste_bytes(text, bracketed).as_bytes())
     }
 }

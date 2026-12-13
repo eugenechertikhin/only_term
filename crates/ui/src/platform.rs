@@ -5,27 +5,36 @@ use egui::{
 };
 use std::{fs, path::PathBuf};
 
-pub fn configure(ctx: &egui::Context) {
-    ctx.set_theme(ThemePreference::System);
-    for (theme, background, foreground) in [
-        (Theme::Light, Color32::WHITE, Color32::from_gray(0x20)),
-        (
-            Theme::Dark,
-            Color32::from_gray(0x1e),
-            Color32::from_gray(0xd4),
-        ),
+#[derive(Clone)]
+pub struct Appearance {
+    pub builtin: bool,
+    pub mode: ThemePreference,
+    pub font_size: f32,
+    pub light: [Color32; 2],
+    pub dark: [Color32; 2],
+}
+
+pub fn configure(ctx: &egui::Context, appearance: &Appearance) {
+    ctx.set_theme(appearance.mode);
+    for (theme, [background, foreground]) in [
+        (Theme::Light, appearance.light),
+        (Theme::Dark, appearance.dark),
     ] {
         ctx.style_mut_of(theme, |style| {
             style.visuals.panel_fill = background;
             style.visuals.widgets.noninteractive.fg_stroke.color = foreground;
-            style
-                .text_styles
-                .insert(TextStyle::Monospace, FontId::monospace(14.0));
+            style.text_styles.insert(
+                TextStyle::Monospace,
+                FontId::monospace(appearance.font_size),
+            );
         });
     }
 
     let mut fonts = FontDefinitions::default();
     for (family, name, paths) in system_fonts() {
+        if appearance.builtin && family == FontFamily::Monospace {
+            continue;
+        }
         if let Some(data) = paths.iter().find_map(|path| fs::read(path).ok()) {
             fonts
                 .font_data

@@ -6,6 +6,7 @@ use terminal::{
 };
 
 struct Palette<'a> {
+    limit: u32,
     colors: &'a Colors,
     fg: Color32,
     bg: Color32,
@@ -13,6 +14,36 @@ struct Palette<'a> {
 
 impl Palette<'_> {
     fn resolve(&self, color: Color) -> Color32 {
+        let rgb = self.raw(color);
+        if self.limit > 256
+            || match color {
+                Color::Spec(_) => false,
+                Color::Named(n) => n as u32 >= 256 || (n as u32) < self.limit,
+                Color::Indexed(i) => (i as u32) < self.limit,
+            }
+        {
+            return rgb;
+        }
+        if self.limit == 256 {
+            let level = |v: u8| {
+                if v < 48 {
+                    0
+                } else {
+                    1 + (v.saturating_sub(75) / 40).min(4)
+                }
+            };
+            let i = 16 + 36 * level(rgb.r()) + 6 * level(rgb.g()) + level(rgb.b());
+            return self.raw(Color::Indexed(i));
+        }
+        (0..16)
+            .map(|i| self.raw(Color::Indexed(i)))
+            .min_by_key(|c| {
+                let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
+                d(c.r(), rgb.r()) + d(c.g(), rgb.g()) + d(c.b(), rgb.b())
+            })
+            .unwrap_or(rgb)
+    }
+    fn raw(&self, color: Color) -> Color32 {
         let index = match color {
             Color::Spec(rgb) => return Color32::from_rgb(rgb.r, rgb.g, rgb.b),
             Color::Named(name) => name as usize,
@@ -54,6 +85,7 @@ impl Viewport {
         ui: &mut Ui,
         session: &mut Session,
         interactive: bool,
+        prefs: &crate::Options,
     ) -> std::io::Result<()> {
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let scale = ui.ctx().pixels_per_point();
@@ -72,8 +104,11 @@ impl Viewport {
         ))?;
         self.screen.update(session);
         if interactive && ui.ctx().current_pass_index() == 0 {
-            let pointer_changed = self.pointer.handle(ui, area, cell, session, &self.screen);
-            let input_changed = crate::input::handle(ui, session, self.screen.application_cursor)?;
+            let pointer_changed =
+                self.pointer
+                    .handle(ui, area, cell, session, &self.screen, prefs)?;
+            let input_changed =
+                crate::input::handle(&prefs.keys, ui, session, self.screen.application_cursor)?;
             if pointer_changed || input_changed {
                 self.screen.update(session);
             }
@@ -81,13 +116,26 @@ impl Viewport {
         if interactive {
             self.pointer.scrollbar(ui, area, session, &self.screen);
         }
-        self.paint(ui, area, cell, font);
+        self.paint(ui, area, cell, font, prefs.colors);
         Ok(())
     }
 
-    fn paint(&self, ui: &Ui, area: Rect, cell: Vec2, font: FontId) {
+    fn paint(&self, ui: &Ui, area: Rect, cell: Vec2, font: FontId, limit: u32) {
         let painter = ui.painter_at(area);
+        let blink = self.screen.blink
+            && ui.input(|i| i.focused)
+            && self.screen.cursor.as_ref().is_some_and(|c| {
+                c.shape != CursorShape::Hidden
+                    && (0..self.screen.rows.len() as i32).contains(&c.point.line.0)
+            });
+        let hidden = blink && {
+            let t = ui.input(|i| i.time);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(0.5 - t % 0.5));
+            t % 1.0 >= 0.5
+        };
         let palette = Palette {
+            limit,
             colors: &self.screen.colors,
             fg: ui.visuals().widgets.noninteractive.fg_stroke.color,
             bg: ui.visuals().panel_fill,
@@ -102,7 +150,9 @@ impl Viewport {
                     .screen
                     .cursor
                     .as_ref()
-                    .filter(|cur| cur.point.line.0 == y as i32 && cur.point.column.0 == x)
+                    .filter(|cur| {
+                        !hidden && cur.point.line.0 == y as i32 && cur.point.column.0 == x
+                    })
                     .map_or(CursorShape::Hidden, |cur| cur.shape);
                 if flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;

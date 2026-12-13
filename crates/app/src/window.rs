@@ -1,10 +1,12 @@
 //! Сессии и локальные диалоги одного окна.
+use crate::config::{Config, Layout, SavedTab};
 use eframe::egui::{self, ViewportId};
 use tabs::{Id, Tabs};
 use terminal::{Session, Shell, Size};
 use ui::tab_bar::{Bar, Command};
 
 struct Tab {
+    title: Option<String>,
     session: Session,
     viewport: ui::viewport::Viewport,
 }
@@ -15,8 +17,13 @@ enum Closing {
     Window,
 }
 
-#[derive(Default)]
 pub struct Window {
+    lifetime: std::sync::mpsc::Sender<()>,
+    pub size: [f32; 2],
+    shell: Shell,
+    options: ui::Options,
+    bottom: bool,
+    closed: bool,
     tabs: Tabs<Tab>,
     bar: Bar,
     closing: Option<Closing>,
@@ -25,13 +32,77 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(ctx: &egui::Context, id: ViewportId) -> std::io::Result<Self> {
+    pub fn new(
+        ctx: &egui::Context,
+        id: ViewportId,
+        config: &Config,
+        lifetime: std::sync::mpsc::Sender<()>,
+    ) -> std::io::Result<Self> {
         let mut window = Self {
             id,
-            ..Self::default()
+            lifetime,
+            size: config.size,
+            shell: config.prefs.shell,
+            options: config.prefs.options.clone(),
+            bottom: config.prefs.bottom,
+            tabs: Tabs::default(),
+            bar: Bar::default(),
+            closing: None,
+            error: None,
+            closed: false,
         };
-        window.open(ctx)?;
+        if id == ViewportId::ROOT && !config.layout.tabs.is_empty() {
+            for saved in &config.layout.tabs {
+                window.start(ctx, saved.clone())?;
+            }
+            window.tabs.select_index(config.layout.active);
+        } else {
+            window.open(ctx)?;
+        }
         Ok(window)
+    }
+
+    pub fn snapshot(&self) -> Layout {
+        Layout {
+            active: self
+                .tabs
+                .iter()
+                .position(|(id, _)| Some(id) == self.tabs.active())
+                .unwrap_or(0),
+            tabs: self
+                .tabs
+                .iter()
+                .map(|(_, tab)| SavedTab {
+                    directory: tab.session.directory(),
+                    title: tab.title.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn apply(&mut self, p: &settings::Preferences) {
+        self.bottom = p.bottom;
+        self.shell = p.shell;
+        self.options = p.options.clone();
+        for (_, tab) in self.tabs.iter_mut() {
+            tab.session.apply(&self.options.terminal);
+        }
+    }
+    pub fn action(&mut self, ctx: &egui::Context, a: ui::menu::Action) {
+        use ui::menu::Action::*;
+        let Some(active) = self.tabs.active() else {
+            return;
+        };
+        let cmd = match a {
+            Tab => Command::New,
+            Close => Command::Close(active),
+            Next => Command::Cycle(false),
+            Previous => Command::Cycle(true),
+            Number(i) => Command::Number(i),
+            _ => return,
+        };
+        self.command(ctx, cmd);
+        ctx.request_repaint_of(self.id);
     }
 
     pub fn busy(&self) -> bool {
@@ -50,21 +121,37 @@ impl Window {
         let directory = self
             .tabs
             .current_mut()
-            .and_then(|tab| tab.session.directory())
-            .or_else(std::env::home_dir);
+            .and_then(|tab| tab.session.directory());
+        self.start(
+            ctx,
+            SavedTab {
+                directory,
+                title: None,
+            },
+        )
+    }
+
+    fn start(&mut self, ctx: &egui::Context, saved: SavedTab) -> std::io::Result<()> {
+        let directory = saved.directory.or_else(std::env::home_dir);
         let id = self.id;
         let repaint = ctx.clone();
-        let session = Session::start(
-            Shell::default(),
+        let lifetime = self.lifetime.clone();
+        let session = Session::configured(
+            self.shell,
             directory,
             Size::new(80, 24, 8, 16),
-            move || repaint.request_repaint_of(id),
+            &self.options.terminal,
+            move || {
+                let _keep_alive = &lifetime;
+                repaint.request_repaint_of(id);
+            },
         )?;
         if id != ViewportId::ROOT {
             let ctx = ctx.clone();
             session.on_exit(move || ctx.request_repaint_of(ViewportId::ROOT));
         }
         self.tabs.open(Tab {
+            title: saved.title,
             session,
             viewport: Default::default(),
         });
@@ -109,10 +196,10 @@ impl Window {
             if modal.inner {
                 self.closing = None;
                 match closing {
-                    Closing::Tab(id) => {
+                    Closing::Tab(id) if self.tabs.iter().count() > 1 => {
                         self.tabs.close(id);
                     }
-                    Closing::Window => self.tabs = Tabs::default(),
+                    _ => self.closed = true,
                 }
                 ctx.request_repaint();
             } else if modal.should_close() {
@@ -143,6 +230,11 @@ impl Window {
             .filter(|(_, t)| t.session.exited())
             .map(|(id, _)| id)
             .collect();
+        // Последние сессии нужны до сохранения раскладки в Desktop::remove.
+        if self.closed || (!exited.is_empty() && exited.len() == self.tabs.iter().count()) {
+            self.closed = true;
+            return;
+        }
         for id in exited {
             if matches!(self.closing,Some(Closing::Tab(target)) if target==id) {
                 self.closing = None;
@@ -151,22 +243,22 @@ impl Window {
         }
     }
     pub fn empty(&self) -> bool {
-        self.tabs.active().is_none()
+        self.closed || self.tabs.active().is_none()
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, ru: bool, blocked: bool) {
-        let ctx = ui.ctx().clone();
-        let Some(active) = self.tabs.active() else {
-            return;
-        };
-        if !blocked && !self.busy() {
-            for command in ui::tab_bar::shortcuts(ui, active) {
-                self.command(&ctx, command);
-                if self.closing.is_some() {
-                    break;
-                }
+        let fallback = ui.max_rect();
+        ui.input(|input| {
+            let v = input.viewport();
+            let rect = v.inner_rect.unwrap_or(fallback);
+            if ![v.maximized, v.minimized, v.fullscreen].contains(&Some(true))
+                && rect.width() >= 100.
+                && rect.height() >= 100.
+            {
+                self.size = rect.size().into();
             }
-        }
+        });
+        let ctx = ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
@@ -175,9 +267,29 @@ impl Window {
                 let titles: Vec<_> = self
                     .tabs
                     .iter_mut()
-                    .map(|(id, tab)| (id, tab.session.title()))
+                    .map(|(id, tab)| {
+                        (
+                            id,
+                            tab.title.as_deref().unwrap_or_else(|| tab.session.title()),
+                        )
+                    })
                     .collect();
-                if let Some(command) = self.bar.show(ui, &titles, current, ru)
+                let mut terminal = ui.available_rect_before_wrap();
+                let mut bar = terminal;
+                let height = ui::tab_bar::HEIGHT.min(terminal.height());
+                if self.bottom {
+                    bar.min.y = terminal.bottom() - height;
+                    terminal.max.y = bar.min.y;
+                } else {
+                    bar.max.y = terminal.top() + height;
+                    terminal.min.y = bar.max.y;
+                }
+                let action = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+                        self.bar.show(ui, &titles, current, ru)
+                    })
+                    .inner;
+                if let Some(command) = action
                     && !blocked
                     && !self.busy()
                 {
@@ -189,15 +301,14 @@ impl Window {
                 }
                 let interactive = !blocked && !self.busy();
                 if let Some(tab) = self.tabs.current_mut() {
-                    ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()),
-                        |ui| {
-                            if let Err(error) = tab.viewport.show(ui, &mut tab.session, interactive)
-                            {
-                                ui.label(format!("Ошибка PTY / PTY error: {error}"));
-                            }
-                        },
-                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(terminal), |ui| {
+                        if let Err(error) =
+                            tab.viewport
+                                .show(ui, &mut tab.session, interactive, &self.options)
+                        {
+                            ui.label(format!("Ошибка PTY / PTY error: {error}"));
+                        }
+                    });
                 }
             });
         if !blocked {
@@ -222,7 +333,9 @@ mod tests {
     #[test]
     fn window_sessions_have_independent_directories_sizes_and_lifetimes() {
         let ctx = egui::Context::default();
-        let mut first = Window::new(&ctx, ViewportId::ROOT).unwrap();
+        let config = Config::parse(Default::default(), &toml_edit::DocumentMut::new());
+        let (lifetime, _finished) = std::sync::mpsc::channel();
+        let mut first = Window::new(&ctx, ViewportId::ROOT, &config, lifetime.clone()).unwrap();
         let session = &mut first.tabs.current_mut().unwrap().session;
         session.resize(Size::new(96, 20, 8, 16)).unwrap();
         session.write(b"unset HISTFILE; cd /; stty size\r").unwrap();
@@ -230,7 +343,19 @@ mod tests {
         first.open(&ctx).unwrap();
         assert_eq!(first.tabs.iter().count(), 2);
 
-        let mut second = Window::new(&ctx, ViewportId::from_hash_of(1)).unwrap();
+        let mut config = config;
+        config.layout = first.snapshot();
+        config.layout.active = 0;
+        config.layout.tabs[0].title = Some("Проект".into());
+        assert_eq!(
+            config.layout.tabs[1].directory.as_deref(),
+            Some(std::path::Path::new("/"))
+        );
+        assert!(config.layout.tabs[1].title.is_none());
+        let restored = Window::new(&ctx, ViewportId::ROOT, &config, lifetime.clone()).unwrap();
+        assert_eq!(restored.snapshot(), config.layout);
+        drop(restored);
+        let mut second = Window::new(&ctx, ViewportId::from_hash_of(1), &config, lifetime).unwrap();
         assert_eq!(second.tabs.iter().count(), 1);
         let other = &mut second.tabs.current_mut().unwrap().session;
         assert_eq!(

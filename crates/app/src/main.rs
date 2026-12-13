@@ -1,21 +1,24 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod config;
 mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 mod window;
 
-use eframe::egui::{self, Key, ViewportCommand as Cmd, ViewportId};
+use eframe::egui::{self, ViewportCommand as Cmd, ViewportId};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
+use ui::menu::Action;
 use window::Window;
 
-fn viewport() -> egui::ViewportBuilder {
+fn viewport(size: [f32; 2]) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title("Only Terminal")
-        .with_inner_size([1080.0, 720.0])
+        .with_inner_size(size)
         .with_decorations(true)
 }
 
@@ -72,35 +75,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     else {
         return Ok(());
     };
+    let config = config::Config::load(instance::directory()?.join("config.toml"))?;
+    #[cfg(target_os = "macos")]
+    macos::disable_window_tabbing();
     let options = eframe::NativeOptions {
-        viewport: viewport(),
+        viewport: viewport(config.size),
         // Ctrl+C и Ctrl+X должны доходить до PTY.
         clipboard_shortcuts: false,
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    // Каждая PTY удерживает копию отправителя до освобождения обработчика событий.
+    let (lifetime, finished) = mpsc::channel::<()>();
     eframe::run_native(
         "Only Terminal",
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             show.gui.get_or_init(|| ctx.clone());
-            ui::platform::configure(ctx);
+            ui::platform::configure(ctx, &config.prefs.appearance);
             // Выход обрабатываем сами, включая подтверждение из дочернего окна.
             ctx.options_mut(|options| options.quit_shortcuts.clear());
-            let root = Window::new(ctx, ViewportId::ROOT)?;
+            let root = Window::new(ctx, ViewportId::ROOT, &config, lifetime.clone())?;
             Ok(Box::new(OnlyTerminal {
                 show,
                 desktop: Arc::new(Mutex::new(Desktop {
+                    lifetime,
                     windows: Windows::new(root),
                     next_id: 1,
-                    ru: russian(),
+                    editor: None,
+                    about: None,
+                    #[cfg(target_os = "macos")]
+                    menu_dirty: true,
+                    ru: config.ru,
+                    config,
                 })),
                 #[cfg(target_os = "macos")]
-                quit_target: macos::OtermQuitTarget::install(ctx),
+                menu: macos::MenuTarget::install(ctx),
             }))
         }),
     )?;
+    // Окна уже закрыты. Даём всем сессиям общий срок, пока удерживаем блокировку экземпляра.
+    let _ = finished.recv_timeout(std::time::Duration::from_secs(1));
     Ok(())
 }
 
@@ -149,46 +165,102 @@ impl<T> Windows<T> {
 }
 
 struct Desktop {
+    lifetime: mpsc::Sender<()>,
+    editor: Option<settings::Editor>,
+    about: Option<ViewportId>,
+    #[cfg(target_os = "macos")]
+    menu_dirty: bool,
+    config: config::Config,
     windows: Windows<Window>,
     next_id: u64,
     ru: bool,
 }
 
-fn window_shortcut(ctx: &egui::Context) -> Option<Key> {
-    if ctx.current_pass_index() != 0 {
-        return None;
-    }
-    ctx.input_mut(|input| {
-        let mut command = None;
-        input.events.retain(|event| {
-            if let egui::Event::Key {
-                key: key @ (Key::N | Key::Q),
-                pressed: true,
-                modifiers: m,
-                repeat,
-                ..
-            } = event
-                && m.command
-                && !m.alt
-                && !m.shift
-                && !(m.mac_cmd && m.ctrl)
-            {
-                if !repeat {
-                    command = Some(*key);
-                }
-                return false;
-            }
-            true
-        });
-        command
-    })
+fn editor_id() -> ViewportId {
+    ViewportId::from_hash_of("settings")
 }
 
 impl Desktop {
+    fn action(&mut self, ctx: &egui::Context, id: ViewportId, a: Action) {
+        if a == Action::Quit {
+            self.quit(ctx);
+            return;
+        }
+        if self.windows.quit.is_some()
+            || self.about.is_some()
+            || self.windows.get(id).is_none_or(|w| w.busy())
+        {
+            return;
+        }
+        match a {
+            Action::Settings => {
+                if self.editor.is_none() {
+                    self.editor = Some(settings::Editor::new(self.config.prefs.clone()));
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::RequestPaintWhileHidden);
+                } else {
+                    ctx.send_viewport_cmd_to(editor_id(), Cmd::Minimized(false));
+                    ctx.send_viewport_cmd_to(editor_id(), Cmd::Focus);
+                }
+            }
+            Action::Window => self.open(ctx, id),
+            Action::About => {
+                self.about = Some(id);
+                ctx.request_repaint_of(id);
+            }
+            _ => {
+                if let Some(w) = self.windows.get(id) {
+                    w.action(ctx, a);
+                }
+            }
+        }
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let capture = editor.capturing();
+        let result = if ctx.input(|i| i.viewport().close_requested()) {
+            settings::Response::Cancel
+        } else {
+            editor.show(ui, self.ru)
+        };
+        #[cfg(target_os = "macos")]
+        if capture != editor.capturing() {
+            self.menu_dirty = true;
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::RequestPaintWhileHidden);
+        }
+        match result {
+            settings::Response::Editing => return,
+            settings::Response::Cancel => {}
+            settings::Response::Save => {
+                if let Err(e) = self.config.update(&editor.draft) {
+                    editor.error = e.to_string();
+                    ctx.request_repaint();
+                    return;
+                }
+                self.ru = self.config.ru;
+                ui::platform::configure(&ctx, &editor.draft.appearance);
+                for (id, window) in &mut self.windows.items {
+                    window.apply(&editor.draft);
+                    ctx.request_repaint_of(*id);
+                }
+            }
+        }
+        self.editor = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.menu_dirty = true;
+        }
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::RequestPaintWhileHidden);
+    }
+
     fn open(&mut self, ctx: &egui::Context, source: ViewportId) {
         let id = ViewportId::from_hash_of(("oterm", self.next_id));
         self.next_id += 1;
-        match Window::new(ctx, id) {
+        match Window::new(ctx, id, &self.config, self.lifetime.clone()) {
             Ok(window) => {
                 self.windows.items.push((id, window));
                 // Родитель регистрирует все окна, даже если он свёрнут.
@@ -233,8 +305,15 @@ impl Desktop {
             .inner
             .or_else(|| modal.should_close().then_some(false))
         {
+            if confirmed && let Some(owner) = self.windows.quit {
+                self.save(owner);
+            }
             self.windows.resolve_quit(confirmed);
             if confirmed {
+                self.editor = None;
+                self.about = None;
+                // Подтверждение может прийти из дочернего окна при скрытом корневом.
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::RequestPaintWhileHidden);
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::Close);
             } else {
                 for (id, _) in &self.windows.items {
@@ -244,7 +323,23 @@ impl Desktop {
         }
     }
 
+    fn save(&mut self, id: ViewportId) {
+        if let Some(window) = self.windows.get(id)
+            && let Err(error) = self.config.save(window.size, window.snapshot())
+        {
+            if self.ru {
+                eprintln!("Не удалось сохранить config.toml. {error}");
+            } else {
+                eprintln!("Could not save config.toml. {error}");
+            }
+        }
+    }
+
     fn remove(&mut self, ctx: &egui::Context, id: ViewportId) {
+        self.save(id);
+        if self.about == Some(id) {
+            self.about = None;
+        }
         self.windows.remove(id);
         if self.windows.items.is_empty() {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::Close);
@@ -276,7 +371,12 @@ impl Desktop {
         if ctx.input(|i| i.focused) {
             self.windows.focus(id);
         }
-        let key = window_shortcut(&ctx);
+        let keys = &self.config.prefs.options.keys;
+        #[cfg(not(target_os = "macos"))]
+        let menu = keys.bar(ui, self.ru);
+        #[cfg(target_os = "macos")]
+        let menu = None;
+        let actions = keys.shortcuts(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(Cmd::CancelClose);
             if self.windows.quit.is_none() {
@@ -284,19 +384,32 @@ impl Desktop {
             } else {
                 self.quit(&ctx);
             }
-        } else if key == Some(Key::Q) {
-            self.windows.focus(id);
-            self.quit(&ctx);
-        } else if key == Some(Key::N) && !busy && self.windows.quit.is_none() {
-            self.open(&ctx, id);
+        } else if !busy && self.about.is_none() {
+            for a in actions.into_iter().chain(menu) {
+                self.action(&ctx, id, a);
+            }
         }
-        let blocked = self.windows.quit.is_some();
+        let blocked = self.windows.quit.is_some() || self.about == Some(id);
         let window = self.windows.get(id).unwrap();
         window.show(ui, self.ru, blocked);
         if window.empty() {
             self.remove(&ctx, id);
         } else if self.windows.quit == Some(id) {
             self.quit_dialog(&ctx);
+        } else if self.about == Some(id) {
+            let modal = egui::Modal::new(id.0.with("about")).show(&ctx, |ui| {
+                ui.heading("Only Terminal");
+                ui.label(format!(
+                    "{} {}",
+                    if self.ru { "Версия" } else { "Version" },
+                    env!("CARGO_PKG_VERSION")
+                ));
+                ui.button("OK").clicked()
+            });
+            if modal.inner || modal.should_close() {
+                self.about = None;
+                ctx.request_repaint();
+            }
         }
     }
 }
@@ -305,15 +418,30 @@ struct OnlyTerminal {
     show: Arc<Activation>,
     desktop: Arc<Mutex<Desktop>>,
     #[cfg(target_os = "macos")]
-    quit_target: Option<objc2::rc::Retained<macos::OtermQuitTarget>>,
+    menu: Option<objc2::rc::Retained<macos::MenuTarget>>,
 }
 
 impl eframe::App for OnlyTerminal {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let mut desktop = self.desktop.lock().unwrap();
         #[cfg(target_os = "macos")]
-        if self.quit_target.as_ref().is_some_and(|t| t.take_request()) {
-            desktop.quit(ctx);
+        if let Some(menu) = &self.menu {
+            if desktop.menu_dirty {
+                menu.refresh(
+                    desktop.ru,
+                    &desktop.config.prefs.options.keys,
+                    desktop
+                        .editor
+                        .as_ref()
+                        .is_some_and(settings::Editor::capturing),
+                );
+                desktop.menu_dirty = false;
+            }
+            for action in menu.take() {
+                if let Some(id) = desktop.windows.active() {
+                    desktop.action(ctx, id, action);
+                }
+            }
         }
         // Свёрнутые окна не получают вызов ui при завершении shell.
         let mut closed = Vec::new();
@@ -353,12 +481,28 @@ impl eframe::App for OnlyTerminal {
             .map(|item| item.0)
             .filter(|id| *id != ViewportId::ROOT)
             .collect();
+        let size = desktop.config.size;
+        let settings = desktop.editor.is_some();
+        let ru = desktop.ru;
         drop(desktop);
+        if settings {
+            let weak = Arc::downgrade(&self.desktop);
+            let builder = egui::ViewportBuilder::default()
+                .with_title(Action::Settings.label(ru))
+                .with_inner_size([710., 490.])
+                .with_min_inner_size([600., 370.]);
+            ui.ctx()
+                .show_viewport_deferred(editor_id(), builder, move |ui, _| {
+                    if let Some(desktop) = weak.upgrade() {
+                        desktop.lock().unwrap().settings(ui);
+                    }
+                });
+        }
         for id in children {
             // Не создаём цикл Context → callback → Session → Context.
             let weak = Arc::downgrade(&self.desktop);
             ui.ctx()
-                .show_viewport_deferred(id, viewport(), move |ui, _| {
+                .show_viewport_deferred(id, viewport(size), move |ui, _| {
                     if let Some(desktop) = weak.upgrade() {
                         desktop.lock().unwrap().show(ui);
                     }

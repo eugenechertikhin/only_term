@@ -19,7 +19,7 @@ use std::{
     thread::JoinHandle,
 };
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum Shell {
     #[cfg(unix)]
     #[default]
@@ -34,7 +34,7 @@ pub enum Shell {
 }
 
 impl Shell {
-    fn program(self) -> &'static str {
+    pub fn program(self) -> &'static str {
         match self {
             #[cfg(unix)]
             Self::Bash => "bash",
@@ -135,7 +135,45 @@ impl Listener {
 
 type Worker = JoinHandle<(EventLoop<tty::Pty, Listener>, State)>;
 
+#[derive(Clone)]
+pub struct Options {
+    pub history: usize,
+    pub follow: bool,
+    pub bracketed: bool,
+    pub term: String,
+    pub colorterm: String,
+    pub cursor: screen::CursorShape,
+    pub blink: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            history: 10000,
+            follow: true,
+            bracketed: true,
+            term: "xterm-256color".into(),
+            colorterm: "truecolor".into(),
+            cursor: Default::default(),
+            blink: false,
+        }
+    }
+}
+impl Options {
+    fn config(&self) -> Config {
+        Config {
+            scrolling_history: self.history,
+            default_cursor_style: alacritty_terminal::vte::ansi::CursorStyle {
+                shape: self.cursor,
+                blinking: self.blink,
+            },
+            ..Default::default()
+        }
+    }
+}
+
 pub struct Session {
+    follow: bool,
+    bracketed: bool,
     shell: Shell,
     prompt: String,
     initial_directory: Option<PathBuf>,
@@ -154,12 +192,28 @@ impl Session {
         size: Size,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        Self::configured(shell, directory, size, &Options::default(), wake)
+    }
+
+    pub fn apply(&mut self, prefs: &Options) {
+        self.follow = prefs.follow;
+        self.bracketed = prefs.bracketed;
+        self.term.lock().set_options(prefs.config());
+    }
+
+    pub fn configured(
+        shell: Shell,
+        directory: Option<PathBuf>,
+        size: Size,
+        prefs: &Options,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let mut options = tty::Options {
             shell: Some(tty::Shell::new(shell.program().into(), vec![])),
             working_directory: directory,
             env: [
-                ("TERM".into(), "xterm-256color".into()),
-                ("COLORTERM".into(), "truecolor".into()),
+                ("TERM".into(), prefs.term.clone()),
+                ("COLORTERM".into(), prefs.colorterm.clone()),
             ]
             .into(),
             ..Default::default()
@@ -182,7 +236,7 @@ impl Session {
         });
         let listener = Listener(events.clone());
         let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
+            prefs.config(),
             &size,
             listener.clone(),
         )));
@@ -192,6 +246,8 @@ impl Session {
         events.sender.get_or_init(|| sender.clone());
         let worker = Some(io_loop.spawn());
         Ok(Self {
+            follow: prefs.follow,
+            bracketed: prefs.bracketed,
             shell,
             prompt: String::new(),
             initial_directory: options.working_directory,
@@ -228,6 +284,9 @@ impl Session {
         self.sender.send(msg).map_err(io::Error::other)
     }
 
+    pub fn mouse_report(&self, bytes: Vec<u8>) -> io::Result<()> {
+        self.send(Msg::Input(bytes.into()))
+    }
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
@@ -267,11 +326,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // Результат потока владеет PTY, а его деструктор ждёт завершения shell.
+        // Отсоединяем поток до отправки Shutdown, чтобы он сам освободил PTY.
+        self.set_visible(false);
+        drop(self.worker.take());
         let _ = self.sender.send(Msg::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            // Результат потока владеет PTY. Его освобождение завершает shell.
-            drop(worker.join());
-        }
     }
 }
 mod interaction;

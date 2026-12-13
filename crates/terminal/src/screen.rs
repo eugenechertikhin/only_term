@@ -5,10 +5,11 @@ use alacritty_terminal::{
     index::Point,
     index::{Column, Line},
     selection::SelectionRange,
-    term::{RenderableCursor, TermDamage, TermMode},
+    term::{RenderableCursor, TermDamage},
 };
 pub use alacritty_terminal::{
     term::{
+        TermMode,
         cell::{Cell, Flags},
         color::Colors,
     },
@@ -20,6 +21,8 @@ pub struct Screen {
     pub rows: Vec<Vec<Cell>>,
     pub cursor: Option<RenderableCursor>,
     pub colors: Colors,
+    pub mode: TermMode,
+    pub blink: bool,
     pub application_cursor: bool,
     pub offset: usize,
     pub history: usize,
@@ -71,6 +74,8 @@ impl Screen {
         self.offset = offset;
         self.history = term.history_size();
         self.colors = *content.colors;
+        self.mode = content.mode;
+        self.blink = term.cursor_style().blinking;
         self.application_cursor = content.mode.contains(TermMode::APP_CURSOR);
         let mut cursor = content.cursor;
         cursor.point.line.0 += offset as i32;
