@@ -1,0 +1,132 @@
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+use terminal::{Session, Shell, Size};
+
+fn wait_for(session: &Session, ready: impl Fn(&Session) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !ready(session) {
+        assert!(
+            Instant::now() < deadline,
+            "Таймаут PTY: {:?}",
+            session.screen_text()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn shell_output_and_exit() {
+    let session = Session::start(Shell::default(), None, Size::new(80, 24, 8, 16), || {}).unwrap();
+    #[cfg(unix)]
+    session
+        .write(b"unset HISTFILE; printf 'oterm-%d\\n' 123\r")
+        .unwrap();
+    #[cfg(windows)]
+    session.write(b"set /a 120+3\r").unwrap();
+    #[cfg(unix)]
+    wait_for(&session, |s| s.screen_text().contains("oterm-123"));
+    #[cfg(windows)]
+    wait_for(&session, |s| s.screen_text().contains("123"));
+    session.write(b"exit 7\r").unwrap();
+    wait_for(&session, Session::exited);
+    #[cfg(unix)]
+    assert_eq!(session.status().unwrap().code(), Some(7));
+    assert!(session.write(b"x").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn resize_history_and_unicode() {
+    let mut session = Session::start(Shell::Bash, None, Size::new(80, 24, 8, 16), || {}).unwrap();
+    session.resize(Size::new(95, 8, 9, 16)).unwrap();
+    session.write("unset HISTFILE; for i in {1..20}; do echo $i; done; printf '\\033[32mПривет-%d\\033[0m\\n' 42; stty size\r".as_bytes()).unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().contains("8 95") && s.screen_text().contains("Привет-42")
+    });
+    assert!(session.history_lines() > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn working_directory_and_final_output() {
+    let session = Session::start(
+        Shell::Bash,
+        Some("/".into()),
+        Size::new(80, 24, 8, 16),
+        || {},
+    )
+    .unwrap();
+    session
+        .write(b"unset HISTFILE; printf 'cwd=[%s]\\n' \"$PWD\"; exit\r")
+        .unwrap();
+    wait_for(&session, Session::exited);
+    assert!(session.screen_text().contains("cwd=[/]"));
+}
+
+#[cfg(unix)]
+#[test]
+fn screen_updates_after_input_interrupt_and_resize() {
+    use terminal::screen::{Color, Flags, NamedColor, Screen};
+    let mut session = Session::start(Shell::Bash, None, Size::new(90, 15, 8, 16), || {}).unwrap();
+    let mut screen = Screen::default();
+    screen.update(&session);
+    session
+        .write(
+            "unset HISTFILE; printf '\\033[2J\\033[H\\033[31mЯ界%d\\033[0m' 17; sleep 20\r"
+                .as_bytes(),
+        )
+        .unwrap();
+    wait_for(&session, |s| s.screen_text().contains("Я界17"));
+    screen.update(&session);
+    let row = &screen.rows[0];
+    assert_eq!(row[0].c, 'Я');
+    assert_eq!(row[0].fg, Color::Named(NamedColor::Red));
+    assert!(row[1].flags.contains(Flags::WIDE_CHAR));
+    assert_eq!(row[3].c, '1');
+    assert_eq!(screen.cursor.as_ref().unwrap().point.column.0, 5);
+    session.write(b"\x03").unwrap();
+    session.resize(Size::new(72, 12, 8, 16)).unwrap();
+    session.write(b"printf 'ok-%d\\n' 42\r").unwrap();
+    wait_for(&session, |s| s.screen_text().contains("ok-42"));
+    screen.update(&session);
+    assert_eq!(screen.rows.len(), 12);
+    assert_eq!(screen.rows[0].len(), 72);
+}
+
+#[cfg(unix)]
+#[test]
+fn scroll_select_and_return_to_prompt() {
+    use terminal::{SelectionAction, screen::Screen};
+    let session = Session::start(Shell::Bash, None, Size::new(100, 10, 8, 16), || {}).unwrap();
+    session.write("unset HISTFILE; printf '\\033[2J\\033[H\\033[3J'; for i in {1..50}; do echo Привет $i; done; read answer\r".as_bytes()).unwrap();
+    wait_for(&session, |s| s.screen_text().contains("Привет 50"));
+    let mut screen = Screen::default();
+    session.scroll_to(usize::MAX);
+    screen.update(&session);
+    assert_eq!(screen.offset, screen.history);
+    assert!(screen.history >= 40);
+    session.select(SelectionAction::Word, 2, 0, false);
+    assert_eq!(session.selected_text().as_deref(), Some("Привет"));
+    session.select(SelectionAction::Line, 2, 0, false);
+    assert_eq!(session.selected_text().as_deref(), Some("Привет 1\n"));
+    session.select(SelectionAction::Start, 4, 0, true);
+    session.select(SelectionAction::Extend, 1, 0, false);
+    assert_eq!(session.selected_text().as_deref(), Some("риве"));
+    screen.update(&session);
+    assert!(screen.selected(1, 0));
+    assert!(!screen.selected(0, 0));
+    session.scroll(-2);
+    screen.update(&session);
+    assert_eq!(screen.offset, screen.history - 2);
+    assert!(!screen.selected(1, 0));
+    session.select_all();
+    let all = session.selected_text().unwrap();
+    assert!(all.starts_with("Привет 1\n"));
+    assert!(all.contains("Привет 50"));
+    session.paste("текст").unwrap();
+    screen.update(&session);
+    assert_eq!(screen.offset, 0);
+    assert!(session.selected_text().is_none());
+}

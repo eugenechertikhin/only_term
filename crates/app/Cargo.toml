@@ -1,0 +1,14 @@
+[package]
+name = "oterm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ui.workspace = true
+tabs.workspace = true
+terminal.workspace = true
+settings.workspace = true
+eframe.workspace = true
+interprocess.workspace = true
