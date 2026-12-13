@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 alacritty_terminal.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

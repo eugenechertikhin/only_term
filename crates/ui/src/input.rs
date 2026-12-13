@@ -60,7 +60,7 @@ enum Action {
     RequestPaste,
     Paste(String),
     SelectAll,
-    ClearScrollback,
+    ClearScreen,
     Write(Vec<u8>),
 }
 
@@ -78,7 +78,7 @@ fn actions(events: &[Event], application_cursor: bool) -> Vec<Action> {
                 ..
             } if terminal_shortcut_modifier(*modifiers) => match key {
                 Key::A => Action::SelectAll,
-                Key::K => Action::ClearScrollback,
+                Key::K => Action::ClearScreen,
                 Key::C => Action::Copy,
                 Key::V => Action::RequestPaste,
                 _ => continue,
@@ -125,8 +125,8 @@ pub fn handle(
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.ctx().request_repaint();
             }
-            Action::ClearScrollback => {
-                session.clear_scrollback();
+            Action::ClearScreen => {
+                session.clear_screen();
                 changed = true;
             }
             Action::SelectAll => {
@@ -172,7 +172,7 @@ mod tests {
         };
         assert!(matches!(
             actions(&[press(Key::K, shortcut), press(Key::K, Modifiers::CTRL)],false).as_slice(),
-            [Action::ClearScrollback, Action::Write(bytes)] if bytes == b"\x0b"
+            [Action::ClearScreen, Action::Write(bytes)] if bytes == b"\x0b"
         ));
         let events = [
             press(Key::A, shortcut),

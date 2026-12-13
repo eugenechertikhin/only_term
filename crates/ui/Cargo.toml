@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 egui.workspace = true
 terminal.workspace = true
+tabs.workspace = true

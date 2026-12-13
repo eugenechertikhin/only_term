@@ -73,12 +73,18 @@ impl Dimensions for Size {
     }
 }
 
+mod shell;
 struct Events {
+    visible: AtomicBool,
+    prompt_ready: AtomicBool,
+    #[cfg(windows)]
+    directory: FairMutex<Option<PathBuf>>,
     sender: OnceLock<EventLoopSender>,
     size: FairMutex<WindowSize>,
     exited: AtomicBool,
     status: OnceLock<ExitStatus>,
     wake: Box<dyn Fn() + Send + Sync>,
+    on_exit: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -93,9 +99,25 @@ impl EventListener for Listener {
             }
             Event::Exit => {
                 events.exited.store(true, Ordering::Release);
+                if let Some(notify) = events.on_exit.get() {
+                    notify();
+                }
                 (events.wake)();
             }
-            Event::Wakeup => (events.wake)(),
+            Event::Wakeup if events.visible.load(Ordering::Acquire) => (events.wake)(),
+            Event::Title(title) if title.starts_with(shell::MARKER) => {
+                #[cfg(windows)]
+                {
+                    let path = PathBuf::from(&title[shell::MARKER.len()..]);
+                    if path.is_absolute()
+                        && matches!(path.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)))
+                    {
+                        *events.directory.lock() = Some(path);
+                    }
+                }
+                events.prompt_ready.store(true, Ordering::Release);
+                (events.wake)();
+            }
             Event::PtyWrite(text) => self.reply(text),
             Event::TextAreaSizeRequest(format) => self.reply(format(*events.size.lock())),
             _ => {}
@@ -114,6 +136,11 @@ impl Listener {
 type Worker = JoinHandle<(EventLoop<tty::Pty, Listener>, State)>;
 
 pub struct Session {
+    shell: Shell,
+    prompt: String,
+    initial_directory: Option<PathBuf>,
+    #[cfg(unix)]
+    pid: u32,
     term: Arc<FairMutex<Term<Listener>>>,
     events: Arc<Events>,
     sender: EventLoopSender,
@@ -127,7 +154,7 @@ impl Session {
         size: Size,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let options = tty::Options {
+        let mut options = tty::Options {
             shell: Some(tty::Shell::new(shell.program().into(), vec![])),
             working_directory: directory,
             env: [
@@ -137,13 +164,21 @@ impl Session {
             .into(),
             ..Default::default()
         };
+        shell.integrate(&mut options);
         let pty = tty::new(&options, size.0, 0)?;
+        #[cfg(unix)]
+        let pid = pty.child().id();
         let events = Arc::new(Events {
+            visible: AtomicBool::new(true),
+            prompt_ready: AtomicBool::new(false),
+            #[cfg(windows)]
+            directory: FairMutex::new(None),
             sender: OnceLock::new(),
             size: FairMutex::new(size.0),
             exited: AtomicBool::new(false),
             status: OnceLock::new(),
             wake: Box::new(wake),
+            on_exit: OnceLock::new(),
         });
         let listener = Listener(events.clone());
         let term = Arc::new(FairMutex::new(Term::new(
@@ -157,11 +192,24 @@ impl Session {
         events.sender.get_or_init(|| sender.clone());
         let worker = Some(io_loop.spawn());
         Ok(Self {
+            shell,
+            prompt: String::new(),
+            initial_directory: options.working_directory,
+            #[cfg(unix)]
+            pid,
             term,
             events,
             sender,
             worker,
         })
+    }
+
+    /// Уведомляем владельца даже при свёрнутом окне сессии.
+    pub fn on_exit(&self, notify: impl Fn() + Send + Sync + 'static) {
+        let callback = self.events.on_exit.get_or_init(|| Box::new(notify));
+        if self.exited() {
+            callback();
+        }
     }
 
     pub fn exited(&self) -> bool {

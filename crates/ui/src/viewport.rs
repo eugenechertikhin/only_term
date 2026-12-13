@@ -49,7 +49,12 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> std::io::Result<()> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        interactive: bool,
+    ) -> std::io::Result<()> {
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let scale = ui.ctx().pixels_per_point();
         let pixels = ui
@@ -66,14 +71,16 @@ impl Viewport {
             pixels.y as u16,
         ))?;
         self.screen.update(session);
-        if ui.ctx().current_pass_index() == 0 {
+        if interactive && ui.ctx().current_pass_index() == 0 {
             let pointer_changed = self.pointer.handle(ui, area, cell, session, &self.screen);
             let input_changed = crate::input::handle(ui, session, self.screen.application_cursor)?;
             if pointer_changed || input_changed {
                 self.screen.update(session);
             }
         }
-        self.pointer.scrollbar(ui, area, session, &self.screen);
+        if interactive {
+            self.pointer.scrollbar(ui, area, session, &self.screen);
+        }
         self.paint(ui, area, cell, font);
         Ok(())
     }

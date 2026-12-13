@@ -133,7 +133,7 @@ fn scroll_select_and_return_to_prompt() {
 
 #[cfg(unix)]
 #[test]
-fn clear_scrollback_keeps_screen_and_running_shell() {
+fn clear_screen_does_not_interrupt_read() {
     use terminal::screen::Screen;
     let session = Session::start(Shell::Bash, None, Size::new(80, 10, 8, 16), || {}).unwrap();
     session
@@ -142,17 +142,60 @@ fn clear_scrollback_keeps_screen_and_running_shell() {
         )
         .unwrap();
     wait_for(&session, |s| s.screen_text().contains("line 40"));
-    let before = session.screen_text();
     let mut screen = Screen::default();
     session.scroll(5);
     screen.update(&session);
     assert_eq!(screen.offset, 5);
     session.select_all();
-    session.clear_scrollback();
+    session.clear_screen();
     screen.update(&session);
     assert_eq!((screen.history, screen.offset), (0, 0));
     assert!(session.selected_text().is_none());
-    assert_eq!(session.screen_text(), before);
+    assert!(session.screen_text().trim().is_empty());
     session.write(b"42\r").unwrap();
     wait_for(&session, |s| s.screen_text().contains("received-42"));
+}
+
+#[cfg(unix)]
+#[test]
+fn prompt_directory_and_clear_during_edit() {
+    let mut session = Session::start(Shell::Bash, None, Size::new(120, 12, 8, 16), || {}).unwrap();
+    session
+        .write(b"unset HISTFILE; cd /; PS1='[\\w] > '; printf 'row %s\\n' {1..30}\r")
+        .unwrap();
+    wait_for(&session, |s| s.screen_text().contains("[/] >"));
+    assert_eq!(session.title(), "[/] >");
+    assert_eq!(session.directory().unwrap(), std::path::Path::new("/"));
+    session.write(b"echo keep").unwrap();
+    wait_for(&session, |s| s.screen_text().contains("echo keep"));
+    session.clear_screen();
+    assert_eq!(session.history_lines(), 0);
+    assert_eq!(session.screen_text().trim(), "[/] > echo keep");
+    session.write(b"-editing\r").unwrap();
+    wait_for(&session, |s| s.screen_text().contains("\nkeep-editing"));
+}
+
+#[cfg(unix)]
+#[test]
+fn background_session_and_inherited_directory() {
+    let size = Size::new(100, 12, 8, 16);
+    let first = Session::start(Shell::Bash, None, size, || {}).unwrap();
+    first
+        .write(b"unset HISTFILE; cd /; echo ready-$((2+2))\r")
+        .unwrap();
+    wait_for(&first, |s| s.screen_text().contains("ready-4"));
+    first.set_visible(false);
+    let second = Session::start(Shell::Bash, first.directory(), size, || {}).unwrap();
+    second
+        .write(b"unset HISTFILE; echo second:$PWD; cd /tmp\r")
+        .unwrap();
+    wait_for(&second, |s| s.screen_text().contains("second:/"));
+    first.write(b"echo background-$((3+4))\r").unwrap();
+    wait_for(&first, |s| s.screen_text().contains("background-7"));
+    assert!(!second.screen_text().contains("background-7"));
+    assert_eq!(first.directory().unwrap(), std::path::Path::new("/"));
+    drop(second);
+    first.set_visible(true);
+    first.write(b"echo active-$((3+5))\r").unwrap();
+    wait_for(&first, |s| s.screen_text().contains("active-8"));
 }

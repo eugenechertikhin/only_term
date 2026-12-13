@@ -1698,10 +1698,14 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "interprocess",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "settings",
+ "sys-locale",
  "tabs",
  "terminal",
  "ui",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2309,6 +2313,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "tabs"
 version = "0.1.0"
 
@@ -2317,6 +2330,7 @@ name = "terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "libc",
 ]
 
 [[package]]
@@ -2454,6 +2468,7 @@ name = "ui"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "tabs",
  "terminal",
 ]
 

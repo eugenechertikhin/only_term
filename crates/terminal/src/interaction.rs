@@ -2,7 +2,7 @@
 use super::Session;
 use alacritty_terminal::{
     grid::{Dimensions, Scroll},
-    index::{Column, Point, Side},
+    index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
     term::{TermMode, viewport_to_point},
     vte::ansi::{ClearMode, Handler},
@@ -18,10 +18,47 @@ pub enum SelectionAction {
 }
 
 impl Session {
-    pub fn clear_scrollback(&self) {
+    /// Переносим приглашение вместе с редактируемой командой, не записывая в PTY.
+    pub fn clear_screen(&self) {
         let mut term = self.term.lock();
         term.scroll_display(Scroll::Bottom);
+        let cursor = term.grid().cursor.point;
+        let mut first = cursor.line;
+        let mut last = first;
+        let wrapped = |line: Line| {
+            term.grid()[line]
+                .last()
+                .is_some_and(|c| c.flags.contains(crate::screen::Flags::WRAPLINE))
+        };
+        while first.0 > 0 && wrapped(first - 1i32) {
+            first -= 1i32;
+        }
+        while last < term.bottommost_line() && wrapped(last) {
+            last += 1i32;
+        }
+        let text = term.bounds_to_string(
+            Point::new(first, Column(0)),
+            Point::new(last, term.last_column()),
+        );
+        let keep = !term.mode().contains(TermMode::ALT_SCREEN)
+            && !self.prompt.is_empty()
+            && text.trim_start().starts_with(&self.prompt);
+        let rows = if keep {
+            (first.0..=last.0)
+                .map(|y| term.grid()[Line(y)].clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        term.clear_screen(ClearMode::All);
         term.clear_screen(ClearMode::Saved);
+        term.goto(0, 0);
+        if keep {
+            for (y, row) in rows.into_iter().enumerate() {
+                term.grid_mut()[Line(y as i32)] = row;
+            }
+            term.grid_mut().cursor.point = Point::new(Line(cursor.line.0 - first.0), cursor.column);
+        }
     }
 
     pub fn scroll(&self, lines: i32) {
