@@ -60,6 +60,7 @@ enum Action {
     RequestPaste,
     Paste(String),
     SelectAll,
+    ClearScrollback,
     Write(Vec<u8>),
 }
 
@@ -75,8 +76,9 @@ fn actions(events: &[Event], application_cursor: bool) -> Vec<Action> {
                 pressed: true,
                 modifiers,
                 ..
-            } if clipboard_modifier(*modifiers) => match key {
+            } if terminal_shortcut_modifier(*modifiers) => match key {
                 Key::A => Action::SelectAll,
+                Key::K => Action::ClearScrollback,
                 Key::C => Action::Copy,
                 Key::V => Action::RequestPaste,
                 _ => continue,
@@ -97,7 +99,7 @@ fn actions(events: &[Event], application_cursor: bool) -> Vec<Action> {
     result
 }
 
-fn clipboard_modifier(m: egui::Modifiers) -> bool {
+fn terminal_shortcut_modifier(m: egui::Modifiers) -> bool {
     if cfg!(target_os = "macos") {
         m.mac_cmd && !m.ctrl && !m.shift && !m.alt
     } else {
@@ -122,6 +124,10 @@ pub fn handle(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.ctx().request_repaint();
+            }
+            Action::ClearScrollback => {
+                session.clear_scrollback();
+                changed = true;
             }
             Action::SelectAll => {
                 session.select_all();
@@ -156,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_shortcuts_leave_ctrl_c_for_shell() {
+    fn terminal_shortcuts_preserve_ctrl_c_and_ctrl_k() {
         let shortcut = Modifiers {
             mac_cmd: cfg!(target_os = "macos"),
             ctrl: !cfg!(target_os = "macos"),
@@ -164,6 +170,10 @@ mod tests {
             command: true,
             ..Default::default()
         };
+        assert!(matches!(
+            actions(&[press(Key::K, shortcut), press(Key::K, Modifiers::CTRL)],false).as_slice(),
+            [Action::ClearScrollback, Action::Write(bytes)] if bytes == b"\x0b"
+        ));
         let events = [
             press(Key::A, shortcut),
             press(Key::C, shortcut),

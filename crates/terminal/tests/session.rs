@@ -130,3 +130,29 @@ fn scroll_select_and_return_to_prompt() {
     assert_eq!(screen.offset, 0);
     assert!(session.selected_text().is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn clear_scrollback_keeps_screen_and_running_shell() {
+    use terminal::screen::Screen;
+    let session = Session::start(Shell::Bash, None, Size::new(80, 10, 8, 16), || {}).unwrap();
+    session
+        .write(
+            b"unset HISTFILE; for i in {1..40}; do echo line $i; done; read x; echo received-$x\r",
+        )
+        .unwrap();
+    wait_for(&session, |s| s.screen_text().contains("line 40"));
+    let before = session.screen_text();
+    let mut screen = Screen::default();
+    session.scroll(5);
+    screen.update(&session);
+    assert_eq!(screen.offset, 5);
+    session.select_all();
+    session.clear_scrollback();
+    screen.update(&session);
+    assert_eq!((screen.history, screen.offset), (0, 0));
+    assert!(session.selected_text().is_none());
+    assert_eq!(session.screen_text(), before);
+    session.write(b"42\r").unwrap();
+    wait_for(&session, |s| s.screen_text().contains("received-42"));
+}

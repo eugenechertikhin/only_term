@@ -5,6 +5,7 @@ use alacritty_terminal::{
     index::{Column, Point, Side},
     selection::{Selection, SelectionType},
     term::{TermMode, viewport_to_point},
+    vte::ansi::{ClearMode, Handler},
 };
 use std::io;
 
@@ -17,6 +18,12 @@ pub enum SelectionAction {
 }
 
 impl Session {
+    pub fn clear_scrollback(&self) {
+        let mut term = self.term.lock();
+        term.scroll_display(Scroll::Bottom);
+        term.clear_screen(ClearMode::Saved);
+    }
+
     pub fn scroll(&self, lines: i32) {
         self.term.lock().scroll_display(Scroll::Delta(lines));
     }
