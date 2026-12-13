@@ -2,12 +2,7 @@
 .vscode
 .de
 
-/*.md
-debug
+*.md
+!README.md
 target
-
-**/*.rs.bk
-*.pdb
-**/mutants.out*/
-
-rustc-ice-*.txt
+dist
