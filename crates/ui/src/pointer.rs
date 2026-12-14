@@ -8,6 +8,14 @@ pub struct Pointer {
     grab: Option<f32>,
 }
 
+fn selection_complete(action: SelectionAction, drag_stopped: bool) -> bool {
+    match action {
+        SelectionAction::Start => false,
+        SelectionAction::Extend => drag_stopped,
+        SelectionAction::Word | SelectionAction::Line => true,
+    }
+}
+
 impl Pointer {
     pub fn handle(
         &mut self,
@@ -129,25 +137,27 @@ impl Pointer {
             );
         };
         if let Some(pos) = response.interact_pointer_pos() {
-            if prefs.line && response.triple_clicked() {
-                select(SelectionAction::Line, pos);
-                changed = true;
+            let finished = response.drag_stopped_by(PointerButton::Primary);
+            let action = if prefs.line && response.triple_clicked() {
+                SelectionAction::Line
             } else if prefs.word && response.double_clicked() {
-                select(SelectionAction::Word, pos);
-                changed = true;
+                SelectionAction::Word
             } else if response.clicked() {
-                select(SelectionAction::Start, pos);
-                changed = true;
-            } else if response.dragged_by(PointerButton::Primary)
-                || response.drag_stopped_by(PointerButton::Primary)
-            {
+                SelectionAction::Start
+            } else if response.dragged_by(PointerButton::Primary) || finished {
                 if response.drag_started()
                     && let Some(origin) = ui.input(|i| i.pointer.press_origin())
                 {
                     select(SelectionAction::Start, origin);
                 }
-                select(SelectionAction::Extend, pos);
-                changed = true;
+                SelectionAction::Extend
+            } else {
+                return Ok(changed);
+            };
+            select(action, pos);
+            changed = true;
+            if prefs.copy_on_select && selection_complete(action, finished) {
+                crate::input::copy_selection(ui, session);
             }
         }
         Ok(changed)
@@ -249,6 +259,16 @@ fn encode_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_finishes_on_release_or_word_and_line_clicks() {
+        use SelectionAction::*;
+        assert!(!selection_complete(Start, false));
+        assert!(!selection_complete(Extend, false));
+        assert!(selection_complete(Extend, true));
+        assert!(selection_complete(Word, false));
+        assert!(selection_complete(Line, false));
+    }
+
     #[test]
     fn mouse_protocols_use_one_based_cells() {
         let cell = vec2(1.5, 3.2);

@@ -238,6 +238,10 @@ impl Editor {
                                 .text(t("Lines per wheel step", "Строк за шаг колеса")),
                         );
                         ui.checkbox(
+                            &mut o.copy_on_select,
+                            t("Copy on selection", "Копировать при выделении"),
+                        );
+                        ui.checkbox(
                             &mut o.word,
                             t(
                                 "Double-click selects a word",

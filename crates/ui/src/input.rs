@@ -99,6 +99,12 @@ fn actions(keys: &crate::menu::Keys, events: &[Event], application_cursor: bool)
     result
 }
 
+pub(super) fn copy_selection(ui: &egui::Ui, session: &terminal::Session) {
+    if let Some(text) = session.selected_text().filter(|text| !text.is_empty()) {
+        ui.ctx().copy_text(text);
+    }
+}
+
 pub fn handle(
     keys: &crate::menu::Keys,
     ui: &egui::Ui,
@@ -108,11 +114,7 @@ pub fn handle(
     let mut changed = false;
     for action in ui.input(|i| actions(keys, &i.events, application_cursor)) {
         match action {
-            Action::Copy => {
-                if let Some(text) = session.selected_text() {
-                    ui.ctx().copy_text(text);
-                }
-            }
+            Action::Copy => copy_selection(ui, session),
             Action::RequestPaste => {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);

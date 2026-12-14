@@ -51,6 +51,9 @@ foreground = "#202020"
 background = "#1E1E1E"
 foreground = "#D4D4D4"
 
+[settings.mouse]
+copy_on_select = true
+
 [window]
 width = 1080
 height = 720
@@ -275,6 +278,7 @@ fn options(doc: &DocumentMut) -> ui::Options {
         _ => 16777216,
     };
     o.wheel = int("mouse", "wheel_lines", 20, 3) as u32;
+    o.copy_on_select = flag("mouse", "copy_on_select");
     o.word = flag("mouse", "word");
     o.line = flag("mouse", "line");
     o.mouse = flag("mouse", "report");
@@ -380,6 +384,7 @@ impl Config {
         terminal["COLORTERM"] = value(&t.colorterm);
         let mouse = section(s, "mouse");
         mouse["wheel_lines"] = value(o.wheel as i64);
+        mouse["copy_on_select"] = value(o.copy_on_select);
         mouse["word"] = value(o.word);
         mouse["line"] = value(o.line);
         mouse["report"] = value(o.mouse);
@@ -409,6 +414,23 @@ mod tests {
 
     fn parse(text: &str) -> Config {
         Config::parse(PathBuf::new(), &text.parse().unwrap())
+    }
+
+    #[test]
+    fn copy_on_select_defaults_to_enabled() {
+        for text in [
+            "",
+            &defaults(),
+            "[settings.mouse]\ncopy_on_select = 'invalid'",
+        ] {
+            assert!(parse(text).prefs.options.copy_on_select);
+        }
+        assert!(
+            !parse("[settings.mouse]\ncopy_on_select = false")
+                .prefs
+                .options
+                .copy_on_select
+        );
     }
 
     #[test]
@@ -557,6 +579,7 @@ directory="relative"
         draft.options.terminal.history = 1234;
         draft.options.terminal.bracketed = false;
         draft.options.colors = 256;
+        draft.options.copy_on_select = false;
         draft.options.mouse = false;
         draft.options.wheel = 7;
         draft.options.keys.0[0].chord = Chord::parse("Ctrl+Alt+Y");
@@ -571,6 +594,7 @@ directory="relative"
         assert_eq!(o.terminal.cursor, CursorShape::Beam);
         assert_eq!(o.terminal.history, 1234);
         assert_eq!(o.colors, 256);
+        assert!(!o.copy_on_select);
         assert!(!o.mouse);
         assert_eq!(o.wheel, 7);
         assert_eq!(o.keys.0[0].chord, Chord::parse("Ctrl+Alt+Y"));
