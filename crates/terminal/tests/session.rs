@@ -256,3 +256,54 @@ fn closing_session_does_not_wait_for_slow_shell() {
         Err(RecvTimeoutError::Disconnected)
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_login_profiles() {
+    use std::{env, fs, process::Command};
+
+    // Отдельный процесс изолирует HOME и ZDOTDIR от остальных тестов PTY.
+    if let Some(dir) = env::var_os("OTERM_TEST_LOGIN_HOME") {
+        let cwd = std::path::PathBuf::from(dir)
+            .join("work")
+            .canonicalize()
+            .unwrap();
+        for (shell, marker) in [
+            (Shell::Bash, "bash-profile-ok"),
+            (Shell::Zsh, "zsh-profile-ok"),
+        ] {
+            let session =
+                Session::start(shell, Some(cwd.clone()), Size::new(80, 24, 8, 16), || {}).unwrap();
+            wait_for(&session, |s| s.screen_text().contains(marker));
+            assert_eq!(session.directory().unwrap().canonicalize().unwrap(), cwd);
+            assert!(!session.screen_text().contains("unexpected-bashrc"));
+            session.write(b"exit\r").unwrap();
+            wait_for(&session, Session::exited);
+        }
+        return;
+    }
+
+    let home = env::temp_dir().join(format!("oterm-login-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(home.join("work")).unwrap();
+    fs::write(
+        home.join(".profile"),
+        "shopt -q login_shell && echo bash-profile-ok\n",
+    )
+    .unwrap();
+    fs::write(home.join(".bashrc"), "echo unexpected-bashrc\n").unwrap();
+    fs::write(
+        home.join(".zprofile"),
+        "[[ -o login ]] && echo zsh-profile-ok\n",
+    )
+    .unwrap();
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "macos_login_profiles"])
+        .env("OTERM_TEST_LOGIN_HOME", &home)
+        .env("HOME", &home)
+        .env("ZDOTDIR", &home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .status();
+    fs::remove_dir_all(home).unwrap();
+    assert!(status.unwrap().success());
+}

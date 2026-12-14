@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod about;
 mod config;
 mod instance;
 #[cfg(target_os = "macos")]
@@ -15,8 +16,9 @@ use std::sync::{
 use ui::menu::Action;
 use window::Window;
 
-fn viewport(size: [f32; 2]) -> egui::ViewportBuilder {
+fn viewport(size: [f32; 2], icon: &Arc<egui::IconData>) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
+        .with_icon(icon.clone())
         .with_title("Only Terminal")
         .with_inner_size(size)
         .with_decorations(true)
@@ -78,8 +80,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load(instance::directory()?.join("config.toml"))?;
     #[cfg(target_os = "macos")]
     macos::disable_window_tabbing();
+    let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../../resources/icon.png"
+    ))?);
     let options = eframe::NativeOptions {
-        viewport: viewport(config.size),
+        viewport: viewport(config.size, &icon),
         // Ctrl+C и Ctrl+X должны доходить до PTY.
         clipboard_shortcuts: false,
         renderer: eframe::Renderer::Glow,
@@ -100,10 +105,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Box::new(OnlyTerminal {
                 show,
                 desktop: Arc::new(Mutex::new(Desktop {
+                    icon,
                     lifetime,
                     windows: Windows::new(root),
                     next_id: 1,
                     editor: None,
+                    #[cfg(not(target_os = "macos"))]
                     about: None,
                     #[cfg(target_os = "macos")]
                     menu_dirty: true,
@@ -165,9 +172,11 @@ impl<T> Windows<T> {
 }
 
 struct Desktop {
+    icon: Arc<egui::IconData>,
     lifetime: mpsc::Sender<()>,
     editor: Option<settings::Editor>,
-    about: Option<ViewportId>,
+    #[cfg(not(target_os = "macos"))]
+    about: Option<egui::TextureHandle>,
     #[cfg(target_os = "macos")]
     menu_dirty: bool,
     config: config::Config,
@@ -186,10 +195,7 @@ impl Desktop {
             self.quit(ctx);
             return;
         }
-        if self.windows.quit.is_some()
-            || self.about.is_some()
-            || self.windows.get(id).is_none_or(|w| w.busy())
-        {
+        if self.windows.quit.is_some() || self.windows.get(id).is_none_or(|w| w.busy()) {
             return;
         }
         match a {
@@ -203,10 +209,10 @@ impl Desktop {
                 }
             }
             Action::Window => self.open(ctx, id),
-            Action::About => {
-                self.about = Some(id);
-                ctx.request_repaint_of(id);
-            }
+            #[cfg(target_os = "macos")]
+            Action::About => macos::show_about(),
+            #[cfg(not(target_os = "macos"))]
+            Action::About => about::open(ctx, &self.icon, &mut self.about),
             _ => {
                 if let Some(w) = self.windows.get(id) {
                     w.action(ctx, a);
@@ -311,7 +317,8 @@ impl Desktop {
             self.windows.resolve_quit(confirmed);
             if confirmed {
                 self.editor = None;
-                self.about = None;
+                #[cfg(not(target_os = "macos"))]
+                self.about.take();
                 // Подтверждение может прийти из дочернего окна при скрытом корневом.
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::RequestPaintWhileHidden);
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::Close);
@@ -337,9 +344,6 @@ impl Desktop {
 
     fn remove(&mut self, ctx: &egui::Context, id: ViewportId) {
         self.save(id);
-        if self.about == Some(id) {
-            self.about = None;
-        }
         self.windows.remove(id);
         if self.windows.items.is_empty() {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, Cmd::Close);
@@ -384,32 +388,18 @@ impl Desktop {
             } else {
                 self.quit(&ctx);
             }
-        } else if !busy && self.about.is_none() {
+        } else if !busy {
             for a in actions.into_iter().chain(menu) {
                 self.action(&ctx, id, a);
             }
         }
-        let blocked = self.windows.quit.is_some() || self.about == Some(id);
+        let blocked = self.windows.quit.is_some();
         let window = self.windows.get(id).unwrap();
         window.show(ui, self.ru, blocked);
         if window.empty() {
             self.remove(&ctx, id);
         } else if self.windows.quit == Some(id) {
             self.quit_dialog(&ctx);
-        } else if self.about == Some(id) {
-            let modal = egui::Modal::new(id.0.with("about")).show(&ctx, |ui| {
-                ui.heading("Only Terminal");
-                ui.label(format!(
-                    "{} {}",
-                    if self.ru { "Версия" } else { "Version" },
-                    env!("CARGO_PKG_VERSION")
-                ));
-                ui.button("OK").clicked()
-            });
-            if modal.inner || modal.should_close() {
-                self.about = None;
-                ctx.request_repaint();
-            }
         }
     }
 }
@@ -484,10 +474,23 @@ impl eframe::App for OnlyTerminal {
         let size = desktop.config.size;
         let settings = desktop.editor.is_some();
         let ru = desktop.ru;
+        let icon = desktop.icon.clone();
+        #[cfg(not(target_os = "macos"))]
+        let about = desktop.about.clone();
         drop(desktop);
+        #[cfg(not(target_os = "macos"))]
+        if let Some(texture) = about {
+            let weak = Arc::downgrade(&self.desktop);
+            about::show(ui.ctx(), icon.clone(), texture, ru, move || {
+                if let Some(desktop) = weak.upgrade() {
+                    desktop.lock().unwrap().about = None;
+                }
+            });
+        }
         if settings {
             let weak = Arc::downgrade(&self.desktop);
             let builder = egui::ViewportBuilder::default()
+                .with_icon(icon.clone())
                 .with_title(Action::Settings.label(ru))
                 .with_inner_size([710., 490.])
                 .with_min_inner_size([600., 370.]);
@@ -502,7 +505,7 @@ impl eframe::App for OnlyTerminal {
             // Не создаём цикл Context → callback → Session → Context.
             let weak = Arc::downgrade(&self.desktop);
             ui.ctx()
-                .show_viewport_deferred(id, viewport(size), move |ui, _| {
+                .show_viewport_deferred(id, viewport(size, &icon), move |ui, _| {
                     if let Some(desktop) = weak.upgrade() {
                         desktop.lock().unwrap().show(ui);
                     }

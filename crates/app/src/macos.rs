@@ -65,12 +65,24 @@ impl MenuTarget {
             return;
         };
         for i in 0..app.numberOfItems() {
-            if let Some(item) = app.itemAtIndex(i)
-                && (item.action() == Some(sel!(terminate:))
-                    || item.action() == Some(sel!(otermAction:)))
-            {
-                self.bind(&item, Action::Quit, keys, capture);
+            let Some(item) = app.itemAtIndex(i) else {
+                continue;
+            };
+            let action = match item.action() {
+                Some(sel) if sel == sel!(orderFrontStandardAboutPanel:) => Action::About,
+                Some(sel) if sel == sel!(terminate:) => Action::Quit,
+                Some(sel) if sel == sel!(otermAction:) => {
+                    let Some(a) = actions().nth(item.tag() as usize) else {
+                        continue;
+                    };
+                    a
+                }
+                _ => continue,
+            };
+            if action == Action::About {
+                item.setTitle(&NSString::from_str(&action.label(ru)));
             }
+            self.bind(&item, action, keys, capture);
         }
         const MENU_TAG: isize = 0x4f544d;
         for i in (1..main.numberOfItems()).rev() {
@@ -150,5 +162,52 @@ impl MenuTarget {
         }
         item.setKeyEquivalent(&NSString::from_str(&key));
         item.setKeyEquivalentModifierMask(mask);
+    }
+}
+
+pub fn show_about() {
+    use crate::about::{AUTHOR, LICENSE, TITLE, VERSION};
+    use objc2::{AnyThread, runtime::AnyObject};
+    use objc2_app_kit::{
+        NSAboutPanelOptionApplicationIcon, NSAboutPanelOptionApplicationName,
+        NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionCredits, NSAboutPanelOptionVersion,
+        NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
+    };
+    use objc2_foundation::{NSAttributedString, NSDictionary, ns_string};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let title = NSString::from_str(TITLE);
+    let version = NSString::from_str(VERSION);
+    let text = NSString::from_str(&format!("{LICENSE}\n{AUTHOR}"));
+    let icon = app.applicationIconImage();
+    let style = NSMutableParagraphStyle::new();
+    style.setAlignment(NSTextAlignment::Center);
+    // SAFETY: типы атрибутов и параметров соответствуют ключам AppKit.
+    // Credits принимает NSAttributedString, ApplicationIcon — NSImage, остальные — NSString.
+    unsafe {
+        let attrs =
+            NSDictionary::from_slices(&[NSParagraphStyleAttributeName], &[&*style as &AnyObject]);
+        let credits = NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &text,
+            Some(&attrs),
+        );
+        let mut keys = vec![
+            NSAboutPanelOptionApplicationName,
+            NSAboutPanelOptionApplicationVersion,
+            NSAboutPanelOptionVersion,
+            NSAboutPanelOptionCredits,
+        ];
+        // Пустой номер сборки исключает повтор версии из CFBundleVersion.
+        let mut values: Vec<&AnyObject> = vec![&title, &version, ns_string!(""), &credits];
+        if let Some(image) = icon.as_deref() {
+            keys.push(NSAboutPanelOptionApplicationIcon);
+            values.push(image);
+        }
+        let options = NSDictionary::from_slices(&keys, &values);
+        app.orderFrontStandardAboutPanelWithOptions(&options);
     }
 }

@@ -16,25 +16,72 @@ pub enum Command {
 pub struct Bar {
     first: usize,
     previous: Option<Id>,
+    visible_count: usize,
     dragging: Option<Id>,
 }
 
 pub const HEIGHT: f32 = 34.0;
+const GAP: f32 = 4.0;
+const RADIUS: f32 = 6.0;
+const MIN_WIDTH: f32 = 110.0;
+
+struct Layout {
+    arrows: bool,
+    count: usize,
+    width: f32,
+}
+
+impl Layout {
+    fn new(bar_width: f32, tabs: usize) -> Self {
+        // В каждом слоте есть один промежуток. Последний отделяет таб от кнопок.
+        let available = bar_width - HEIGHT - GAP;
+        let slot = MIN_WIDTH + GAP;
+        let arrows = available < tabs as f32 * slot && bar_width > 160.0;
+        let space = if arrows {
+            available - 2.0 * HEIGHT
+        } else {
+            available
+        };
+        let count = ((space / slot) as usize).max(1).min(tabs);
+        let width = (space / count.max(1) as f32 - GAP).max(0.0);
+        Self {
+            arrows,
+            count,
+            width,
+        }
+    }
+}
 
 // Enter и пробел принадлежат PTY, даже сразу после щелчка по панели.
 fn button(ui: &Ui, rect: Rect, label: &str, tip: &str) -> bool {
     let response = ui.interact(rect, ui.scope_id().with(label), Sense::CLICK);
-    if response.hovered() {
+    let fg = ui.visuals().text_color();
+    if label == "+" {
+        let center = rect.center();
+        let fill = if response.hovered() {
+            fg.gamma_multiply(0.14)
+        } else {
+            Color32::TRANSPARENT
+        };
         ui.painter()
-            .rect_filled(rect.shrink(3.0), 5.0, ui.visuals().widgets.hovered.bg_fill);
+            .circle(center, 12.0, fill, (1.0, fg.gamma_multiply(0.5)));
+        for axis in [vec2(5.0, 0.0), vec2(0.0, 5.0)] {
+            ui.painter()
+                .line_segment([center - axis, center + axis], (1.5, fg));
+        }
+    } else {
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink(3.0), RADIUS, fg.gamma_multiply(0.1));
+        }
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(18.0),
+            fg,
+        );
     }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(18.0),
-        ui.visuals().text_color(),
-    );
     response
         .on_hover_text(tip)
         .clicked_by(egui::PointerButton::Primary)
@@ -56,6 +103,12 @@ impl Bar {
             Color32::from_black_alpha(15)
         };
         ui.painter().rect_filled(bar, 0, subtle);
+        let index = titles.iter().position(|(id, _)| *id == active)?;
+        let Layout {
+            arrows,
+            count,
+            width,
+        } = Layout::new(bar.width(), titles.len());
         let mut action = None;
         let mut right = bar.right();
         let mut control = || {
@@ -65,7 +118,7 @@ impl Bar {
         if button(ui, control(), "+", if ru { "Новый таб" } else { "New tab" }) {
             action = Some(Command::New);
         }
-        if bar.width() - HEIGHT < titles.len() as f32 * 110.0 && bar.width() > 160.0 {
+        if arrows {
             if button(
                 ui,
                 control(),
@@ -78,20 +131,17 @@ impl Bar {
                 self.first = self.first.saturating_sub(1);
             }
         }
-        let available = (right - bar.left()).max(1.0);
-        let count = ((available / 110.0) as usize).max(1).min(titles.len());
-        let width = (available / count as f32).min(228.0);
-        let index = titles.iter().position(|(id, _)| *id == active)?;
-        if self.previous != Some(active) {
+        if self.previous != Some(active) || count < self.visible_count {
             self.first = self.first.min(index).max((index + 1).saturating_sub(count));
             self.previous = Some(active);
         }
+        self.visible_count = count;
         self.first = self.first.min(titles.len() - count);
         let mut target = None;
         for (slot, &(id, title)) in titles.iter().skip(self.first).take(count).enumerate() {
             let rect = Rect::from_min_size(
-                bar.min + vec2(slot as f32 * width, 0.0),
-                vec2(width, HEIGHT),
+                bar.min + vec2(GAP + slot as f32 * (width + GAP), GAP),
+                vec2(width, HEIGHT - 2.0 * GAP),
             );
             let mut body = rect;
             body.max.x = (rect.right() - 26.0).max(rect.left());
@@ -102,22 +152,26 @@ impl Bar {
             if response.drag_started() {
                 self.dragging = Some(id);
             }
-            if id == active {
-                ui.painter().rect_filled(rect, 0, visuals.panel_fill);
-                ui.painter().rect_filled(
-                    Rect::from_min_size(rect.min, vec2(width, 2.0)),
-                    0,
-                    visuals.hyperlink_color,
-                );
+            let fill = if id == active {
+                Color32::from_white_alpha(if visuals.dark_mode { 32 } else { 255 })
             } else if response.hovered() {
-                ui.painter().rect_filled(rect, 0, subtle);
-            }
+                Color32::from_black_alpha(9)
+            } else {
+                Color32::from_black_alpha(if visuals.dark_mode { 38 } else { 17 })
+            };
+            ui.painter().rect_filled(rect, RADIUS, fill);
+            ui.painter().rect_stroke(
+                rect,
+                RADIUS,
+                (1.0, visuals.text_color().gamma_multiply(0.14)),
+                egui::StrokeKind::Inside,
+            );
             if self.dragging.is_some()
                 && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| rect.contains(p)))
             {
                 target = Some(id);
                 ui.painter()
-                    .rect_filled(rect, 0, visuals.selection.bg_fill.gamma_multiply(0.4));
+                    .rect_filled(rect, RADIUS, visuals.text_color().gamma_multiply(0.12));
             }
             let fg = if id == active {
                 visuals.text_color()
@@ -167,5 +221,31 @@ impl Bar {
             action = Some(Command::Move(source, to));
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_tabs_fill_the_row() {
+        for tabs in [1, 2, 5, 30] {
+            let layout = Layout::new(1080.0, tabs);
+            assert_eq!(layout.arrows, tabs == 30);
+            assert_eq!(layout.count, tabs.min(8));
+            assert!(layout.width >= MIN_WIDTH);
+            let buttons = if layout.arrows { 3.0 } else { 1.0 };
+            let total = GAP + layout.count as f32 * (layout.width + GAP) + buttons * HEIGHT;
+            assert!((total - 1080.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn arrows_appear_only_when_tabs_stop_fitting() {
+        let exact = HEIGHT + GAP + 4.0 * (MIN_WIDTH + GAP);
+        assert!(!Layout::new(exact, 4).arrows);
+        assert!(Layout::new(exact - 1.0, 4).arrows);
+        assert_eq!(Layout::new(120.0, 4).count, 1);
     }
 }

@@ -208,8 +208,13 @@ impl Session {
         prefs: &Options,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        // На macOS Bash и Zsh сами выбирают файлы профиля для login shell.
+        #[cfg(target_os = "macos")]
+        let args = vec!["-l".into()];
+        #[cfg(not(target_os = "macos"))]
+        let args = Vec::new();
         let mut options = tty::Options {
-            shell: Some(tty::Shell::new(shell.program().into(), vec![])),
+            shell: Some(tty::Shell::new(shell.program().into(), args)),
             working_directory: directory,
             env: [
                 ("TERM".into(), prefs.term.clone()),

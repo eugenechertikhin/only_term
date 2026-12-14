@@ -26,7 +26,7 @@ dmg: release
 	binary="$$target/release/oterm"; \
 	arch=$$(lipo -archs "$$binary"); \
 	min_os=$$(otool -l "$$binary" | awk '/minos / {print $$2; exit}'); \
-	dist="`pwd`/dist"; mkdir -p $dist; \
+	dist="$$PWD/dist"; \
 	name="Only-Terminal-$$version-$$arch.dmg"; \
 	mkdir -p "$$dist"; \
 	work=$$(mktemp -d "$$dist/.oterm.XXXXXXXX"); \
@@ -39,19 +39,10 @@ dmg: release
 	install -m 644 resources/icon.icns "$$contents/Resources/icon.icns"; \
 	ln -s /Applications "$$root/Applications"; \
 	plist="$$contents/Info.plist"; \
-	plutil -create xml1 "$$plist"; \
-	plutil -insert CFBundleIdentifier -string 'app.onlyterminal.oterm' "$$plist"; \
-	plutil -insert CFBundleName -string 'Only Terminal' "$$plist"; \
-	plutil -insert CFBundleDisplayName -string 'Only Terminal' "$$plist"; \
-	plutil -insert CFBundlePackageType -string APPL "$$plist"; \
-	plutil -insert CFBundleExecutable -string oterm "$$plist"; \
-	plutil -insert CFBundleIconFile -string icon.icns "$$plist"; \
-	plutil -insert CFBundleShortVersionString -string "$$version" "$$plist"; \
-	plutil -insert CFBundleVersion -string "$$version" "$$plist"; \
-	plutil -insert LSMinimumSystemVersion -string "$${min_os:?}" "$$plist"; \
-	plutil -insert NSHighResolutionCapable -bool true "$$plist"; \
-	plutil -insert CFBundleDevelopmentRegion -string en "$$plist"; \
-	plutil -insert CFBundleLocalizations -json '["en","ru"]' "$$plist"; \
+	install -m 644 resources/Info.plist "$$plist"; \
+	plutil -replace CFBundleShortVersionString -string "$$version" "$$plist"; \
+	plutil -replace CFBundleVersion -string "$$version" "$$plist"; \
+	plutil -replace LSMinimumSystemVersion -string "$${min_os:?}" "$$plist"; \
 	plutil -lint "$$plist"; \
 	codesign --force --sign - --timestamp=none "$$app"; \
 	codesign --verify --strict --verbose=2 "$$app"; \
