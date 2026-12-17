@@ -148,19 +148,18 @@ impl Editor {
                             &mut p.bottom,
                             [(false, t("Top", "Сверху")), (true, t("Bottom", "Снизу"))],
                         );
-                        let name = if cfg!(target_os = "macos") {
-                            "SF Mono"
-                        } else if cfg!(windows) {
-                            "Consolas"
-                        } else {
-                            "DejaVu Sans Mono"
-                        };
-                        choices(
-                            ui,
-                            t("Font", "Шрифт"),
-                            &mut a.builtin,
-                            [(false, name), (true, t("Built-in", "Встроенный"))],
-                        );
+                        let fonts = ui::platform::fonts();
+                        let selected = fonts.resolve(&a.font);
+                        egui::ComboBox::from_id_salt("terminal_font")
+                            .selected_text(selected)
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for name in fonts.names() {
+                                    if ui.selectable_label(name == selected, name).clicked() {
+                                        a.font = name.to_owned();
+                                    }
+                                }
+                            });
                         ui.add(
                             egui::Slider::new(&mut a.font_size, 6.0..=96.0)
                                 .text(t("Size", "Размер")),

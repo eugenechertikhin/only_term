@@ -9,3 +9,5 @@ publish = false
 egui.workspace = true
 terminal.workspace = true
 tabs.workspace = true
+fontique = { version = "0.11.1", features = ["fontconfig-dlopen"] }
+skrifa = { version = "0.44", default-features = false, features = ["std"] }

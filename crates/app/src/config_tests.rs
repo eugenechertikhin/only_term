@@ -158,7 +158,7 @@ fn create_save_reload_and_protect_broken_file() {
     let mut loaded = loaded;
     let mut draft = loaded.prefs.clone();
     draft.language = "ru".into();
-    draft.appearance.builtin = true;
+    draft.appearance.font = "JetBrains Mono".into();
     draft.options.terminal.term = "vt100".into();
     draft.options.terminal.blink = true;
     draft.options.terminal.cursor = CursorShape::Beam;
@@ -173,7 +173,8 @@ fn create_save_reload_and_protect_broken_file() {
     loaded.update(&draft).unwrap();
     let saved = Config::load(path.clone()).unwrap();
     assert_eq!(saved.layout, loaded.layout);
-    assert!(saved.ru && saved.prefs.appearance.builtin);
+    assert!(saved.ru);
+    assert_eq!(saved.prefs.appearance.font, "JetBrains Mono");
     let o = saved.prefs.options;
     assert_eq!(o.terminal.term, "vt100");
     assert!(o.terminal.blink && !o.terminal.bracketed);
@@ -196,4 +197,13 @@ fn create_save_reload_and_protect_broken_file() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "[");
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn legacy_fonts_use_platform_default() {
+    for value in ["system", "builtin", ""] {
+        let config = parse(&format!("[settings.theme]\nfont='{value}'"));
+        assert_eq!(config.prefs.appearance.font, ui::platform::DEFAULT_FONT);
+    }
+    assert_eq!(parse("").prefs.appearance.font, ui::platform::DEFAULT_FONT);
 }

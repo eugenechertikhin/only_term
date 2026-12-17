@@ -177,7 +177,7 @@ impl Config {
                 },
                 bottom: setting("tabs_position").and_then(Item::as_str) == Some("bottom"),
                 appearance: Appearance {
-                    builtin: theme("font").and_then(Item::as_str) == Some("builtin"),
+                    font: ui::platform::font_name(theme("font").and_then(Item::as_str)).to_owned(),
                     mode: match theme("mode").and_then(Item::as_str) {
                         Some("light") => ThemePreference::Light,
                         Some("dark") => ThemePreference::Dark,
@@ -356,7 +356,7 @@ impl Config {
         s["restore_tabs"] = value(p.restore);
         s["tabs_position"] = value(if p.bottom { "bottom" } else { "top" });
         let theme = section(s, "theme");
-        theme["font"] = value(if a.builtin { "builtin" } else { "system" });
+        theme["font"] = value(a.font.as_str());
         theme["font_size"] = value(a.font_size as f64);
         theme["mode"] = value(match a.mode {
             ThemePreference::Light => "light",
