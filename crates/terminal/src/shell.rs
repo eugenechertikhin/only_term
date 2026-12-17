@@ -2,7 +2,7 @@
 use super::{Session, Shell};
 use alacritty_terminal::{
     index::{Column, Point},
-    term::cell::Flags,
+    term::{TermMode, cell::Flags},
     tty,
 };
 use std::{path::PathBuf, sync::atomic::Ordering};
@@ -49,33 +49,95 @@ impl Shell {
     }
 }
 
+pub(super) enum TitleEvent {
+    Prompt,
+    Text(String),
+}
+
+// Без интеграции принимаем только приглашение вида user@host:/path$ или user@host:~#.
+fn remote_prompt(text: &str) -> bool {
+    let Some(body) = text.strip_suffix(['$', '#']) else {
+        return false;
+    };
+    let Some((login, path)) = body.split_once(':') else {
+        return false;
+    };
+    let Some((user, host)) = login.split_once('@') else {
+        return false;
+    };
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    valid(user)
+        && valid(host)
+        && (path.starts_with('/') || path == "~" || path.starts_with("~/"))
+        && !path.contains("$ ")
+        && !path.contains("# ")
+}
+
 impl Session {
     pub fn title(&mut self) -> &str {
-        if self.events.prompt_ready.swap(false, Ordering::AcqRel) {
-            let term = self.term.lock();
-            let end = term.grid().cursor.point;
-            let mut start = end.line;
-            while start.0 > 0
-                && term.grid()[start - 1i32]
-                    .last()
-                    .is_some_and(|c| c.flags.contains(Flags::WRAPLINE))
-            {
-                start -= 1i32;
-            }
-            let text = if end.column.0 > 0 {
-                term.bounds_to_string(
-                    Point::new(start, Column(0)),
-                    Point::new(end.line, end.column - 1usize),
-                )
-            } else {
-                String::new()
-            };
-            self.prompt = text.trim().chars().take(256).collect();
+        if self.events.title_dirty.swap(false, Ordering::AcqRel) {
+            self.refresh_title();
         }
-        if self.prompt.is_empty() {
+        if !self.osc_title.is_empty() {
+            &self.osc_title
+        } else if self.prompt.is_empty() {
             self.shell.program()
         } else {
             &self.prompt
+        }
+    }
+
+    fn refresh_title(&mut self) {
+        let term = self.term.lock();
+        let event = self.events.title_event.lock().take();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let marked = matches!(event, Some(TitleEvent::Prompt));
+        if let Some(TitleEvent::Text(title)) = event {
+            self.osc_title = title
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(256)
+                .collect();
+        }
+        let end = term.grid().cursor.point;
+        if end.column.0 == 0 {
+            return;
+        }
+        // Не копируем строки обычного вывода при каждом обновлении сетки.
+        if !marked {
+            let row = &term.grid()[end.line];
+            let mut col = end.column.0;
+            while col > 0 && row[Column(col - 1)].c == ' ' {
+                col -= 1;
+            }
+            if col == 0 || !matches!(row[Column(col - 1)].c, '$' | '#') {
+                return;
+            }
+        }
+        let mut start = end.line;
+        while start.0 > 0
+            && term.grid()[start - 1i32]
+                .last()
+                .is_some_and(|c| c.flags.contains(Flags::WRAPLINE))
+        {
+            start -= 1i32;
+        }
+        let text = term.bounds_to_string(
+            Point::new(start, Column(0)),
+            Point::new(end.line, end.column - 1usize),
+        );
+        drop(term);
+        let text = text.trim();
+        if marked || remote_prompt(text) {
+            self.prompt = text.chars().take(256).collect();
+            self.osc_title.clear();
         }
     }
 

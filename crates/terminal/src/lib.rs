@@ -78,7 +78,8 @@ mod locale;
 mod shell;
 struct Events {
     visible: AtomicBool,
-    prompt_ready: AtomicBool,
+    title_dirty: AtomicBool,
+    title_event: FairMutex<Option<shell::TitleEvent>>,
     #[cfg(windows)]
     directory: FairMutex<Option<PathBuf>>,
     sender: OnceLock<EventLoopSender>,
@@ -87,6 +88,14 @@ struct Events {
     status: OnceLock<ExitStatus>,
     wake: Box<dyn Fn() + Send + Sync>,
     on_exit: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Events {
+    fn update_title(&self, event: shell::TitleEvent) {
+        *self.title_event.lock() = Some(event);
+        self.title_dirty.store(true, Ordering::Release);
+        (self.wake)();
+    }
 }
 
 #[derive(Clone)]
@@ -106,7 +115,12 @@ impl EventListener for Listener {
                 }
                 (events.wake)();
             }
-            Event::Wakeup if events.visible.load(Ordering::Acquire) => (events.wake)(),
+            Event::Wakeup => {
+                events.title_dirty.store(true, Ordering::Release);
+                if events.visible.load(Ordering::Acquire) {
+                    (events.wake)();
+                }
+            }
             Event::Title(title) if title.starts_with(shell::MARKER) => {
                 #[cfg(windows)]
                 {
@@ -117,8 +131,11 @@ impl EventListener for Listener {
                         *events.directory.lock() = Some(path);
                     }
                 }
-                events.prompt_ready.store(true, Ordering::Release);
-                (events.wake)();
+                events.update_title(shell::TitleEvent::Prompt);
+            }
+            Event::Title(title) => events.update_title(shell::TitleEvent::Text(title)),
+            Event::ResetTitle => {
+                events.update_title(shell::TitleEvent::Text(String::new()));
             }
             Event::PtyWrite(text) => self.reply(text),
             Event::TextAreaSizeRequest(format) => self.reply(format(*events.size.lock())),
@@ -178,6 +195,7 @@ pub struct Session {
     bracketed: bool,
     shell: Shell,
     prompt: String,
+    osc_title: String,
     initial_directory: Option<PathBuf>,
     #[cfg(unix)]
     pid: u32,
@@ -235,7 +253,8 @@ impl Session {
         let pid = pty.child().id();
         let events = Arc::new(Events {
             visible: AtomicBool::new(true),
-            prompt_ready: AtomicBool::new(false),
+            title_dirty: AtomicBool::new(false),
+            title_event: FairMutex::new(None),
             #[cfg(windows)]
             directory: FairMutex::new(None),
             sender: OnceLock::new(),
@@ -261,6 +280,7 @@ impl Session {
             bracketed: prefs.bracketed,
             shell,
             prompt: String::new(),
+            osc_title: String::new(),
             initial_directory: options.working_directory,
             #[cfg(unix)]
             pid,

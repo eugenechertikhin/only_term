@@ -332,3 +332,57 @@ fn macos_login_profiles() {
     }
     fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn remote_titles_follow_prompts_and_return_to_local_shell() {
+    let mut session = Session::start(Shell::Bash, None, Size::new(120, 24, 8, 16), || {}).unwrap();
+    session
+        .write(b"unset HISTFILE; PS1='local> '; echo local-$((1+2))\r")
+        .unwrap();
+    wait_for(&session, |s| s.screen_text().contains("local-3\nlocal>"));
+    assert_eq!(session.title(), "local>");
+
+    // Вложенный Bash без интеграции имитирует вывод SSH без подключения к серверу.
+    session.write(b"env -u PROMPT_COMMAND HISTFILE=/dev/null PS1='e.chertikhin@pm:~$ ' /bin/bash --norc -i\r").unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("e.chertikhin@pm:~$")
+    });
+    assert_eq!(session.title(), "e.chertikhin@pm:~$");
+    session
+        .write(b"PS1='\\[\\e]0;pm\\a\\]e.chertikhin@pm:\\w$ '; cd /var/log\r")
+        .unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("pm:/var/log$")
+    });
+    assert_eq!(session.title(), "e.chertikhin@pm:/var/log$");
+    session.write(b"PS1='root@pm:~# '\r").unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("root@pm:~#")
+    });
+    assert_eq!(session.title(), "root@pm:~#");
+    session.write(b"echo test #").unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("echo test #")
+    });
+    assert_eq!(session.title(), "root@pm:~#");
+    session.write(b"\rprintf '\\033[?1049h\\033[H\\033]2;editor\\007fake@host:/# '; read -r x; printf '\\033[?1049l'\r").unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("fake@host:/#")
+    });
+    assert_eq!(session.title(), "root@pm:~#");
+    session.write(b"\r").unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("root@pm:~#")
+    });
+    session
+        .write(b"printf '\\033]2;remote title\\007waiting'; read -r x\r")
+        .unwrap();
+    wait_for(&session, |s| {
+        s.screen_text().trim_end().ends_with("waiting")
+    });
+    assert_eq!(session.title(), "remote title");
+    session.write(b"\rexit\r").unwrap();
+    wait_for(&session, |s| s.screen_text().trim_end().ends_with("local>"));
+    assert_eq!(session.title(), "local>");
+}
