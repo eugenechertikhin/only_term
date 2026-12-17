@@ -227,4 +227,5 @@ impl Drop for Instance {
 }
 
 #[cfg(test)]
+#[path = "instance_tests.rs"]
 mod tests;
