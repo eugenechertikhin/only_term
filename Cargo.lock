@@ -2335,6 +2335,8 @@ version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

@@ -73,6 +73,8 @@ impl Dimensions for Size {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod locale;
 mod shell;
 struct Events {
     visible: AtomicBool,
@@ -223,6 +225,10 @@ impl Session {
             .into(),
             ..Default::default()
         };
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("LANG").is_none_or(|lang| lang.is_empty()) {
+            options.env.insert("LANG".into(), locale::system_lang());
+        }
         shell.integrate(&mut options);
         let pty = tty::new(&options, size.0, 0)?;
         #[cfg(unix)]

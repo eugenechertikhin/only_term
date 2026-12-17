@@ -277,6 +277,22 @@ fn macos_login_profiles() {
             wait_for(&session, |s| s.screen_text().contains(marker));
             assert_eq!(session.directory().unwrap().canonicalize().unwrap(), cwd);
             assert!(!session.screen_text().contains("unexpected-bashrc"));
+            session
+                .write(b"echo check-$LANG-$LC_CTYPE-$LC_ALL\r")
+                .unwrap();
+            if env::var("LANG").as_deref() == Ok("C") {
+                wait_for(&session, |s| {
+                    s.screen_text().contains("check-C-en_US.UTF-8-C")
+                });
+            } else {
+                wait_for(&session, |s| s.screen_text().contains(".UTF-8--"));
+                if matches!(shell, Shell::Bash) {
+                    session.write("echo Привет-$((2+3))".as_bytes()).unwrap();
+                    wait_for(&session, |s| s.screen_text().contains("echo Привет-"));
+                    session.write(b"\r").unwrap();
+                    wait_for(&session, |s| s.screen_text().contains("Привет-5"));
+                }
+            }
             session.write(b"exit\r").unwrap();
             wait_for(&session, Session::exited);
         }
@@ -297,13 +313,22 @@ fn macos_login_profiles() {
         "[[ -o login ]] && echo zsh-profile-ok\n",
     )
     .unwrap();
-    let status = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "macos_login_profiles"])
-        .env("OTERM_TEST_LOGIN_HOME", &home)
-        .env("HOME", &home)
-        .env("ZDOTDIR", &home)
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .status();
+    for lang in [None, Some(""), Some("C")] {
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .args(["--exact", "macos_login_profiles"])
+            .env_clear()
+            .env("OTERM_TEST_LOGIN_HOME", &home)
+            .env("HOME", &home)
+            .env("ZDOTDIR", &home)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        if let Some(lang) = lang {
+            child.env("LANG", lang);
+        }
+        if lang == Some("C") {
+            child.env("LC_CTYPE", "en_US.UTF-8").env("LC_ALL", "C");
+        }
+        assert!(child.status().unwrap().success(), "LANG={lang:?}");
+    }
     fs::remove_dir_all(home).unwrap();
-    assert!(status.unwrap().success());
 }
