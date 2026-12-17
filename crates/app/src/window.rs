@@ -1,7 +1,7 @@
 //! Сессии и локальные диалоги одного окна.
 use crate::config::{Config, Layout, SavedTab};
 use eframe::egui::{self, ViewportId};
-use tabs::{Id, Tabs};
+use tabs::{Id, Placement, Tabs};
 use terminal::{Session, Shell, Size};
 use ui::tab_bar::{Bar, Command};
 
@@ -53,11 +53,11 @@ impl Window {
         };
         if id == ViewportId::ROOT && !config.layout.tabs.is_empty() {
             for saved in &config.layout.tabs {
-                window.start(ctx, saved.clone())?;
+                window.start(ctx, saved.clone(), Placement::End)?;
             }
             window.tabs.select_index(config.layout.active);
         } else {
-            window.open(ctx)?;
+            window.open(ctx, Placement::End)?;
         }
         Ok(window)
     }
@@ -94,7 +94,7 @@ impl Window {
             return;
         };
         let cmd = match a {
-            Tab => Command::New,
+            Tab => Command::New(Placement::AfterActive),
             Close => Command::Close(active),
             Next => Command::Cycle(false),
             Previous => Command::Cycle(true),
@@ -117,7 +117,7 @@ impl Window {
         self.closing = Some(Closing::Window);
     }
 
-    fn open(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
+    fn open(&mut self, ctx: &egui::Context, placement: Placement) -> std::io::Result<()> {
         let directory = self
             .tabs
             .current_mut()
@@ -128,10 +128,16 @@ impl Window {
                 directory,
                 title: None,
             },
+            placement,
         )
     }
 
-    fn start(&mut self, ctx: &egui::Context, saved: SavedTab) -> std::io::Result<()> {
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        saved: SavedTab,
+        placement: Placement,
+    ) -> std::io::Result<()> {
         let directory = saved.directory.or_else(std::env::home_dir);
         let id = self.id;
         let repaint = ctx.clone();
@@ -150,18 +156,21 @@ impl Window {
             let ctx = ctx.clone();
             session.on_exit(move || ctx.request_repaint_of(ViewportId::ROOT));
         }
-        self.tabs.open(Tab {
-            title: saved.title,
-            session,
-            viewport: Default::default(),
-        });
+        self.tabs.open(
+            Tab {
+                title: saved.title,
+                session,
+                viewport: Default::default(),
+            },
+            placement,
+        );
         Ok(())
     }
 
     fn command(&mut self, ctx: &egui::Context, cmd: Command) {
         match cmd {
-            Command::New => {
-                if let Err(error) = self.open(ctx) {
+            Command::New(placement) => {
+                if let Err(error) = self.open(ctx, placement) {
                     self.error = Some(error.to_string());
                 }
             }

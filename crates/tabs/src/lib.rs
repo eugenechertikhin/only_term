@@ -2,6 +2,12 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Id(u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    AfterActive,
+    End,
+}
+
 pub struct Tabs<T> {
     items: Vec<(Id, T)>,
     active: Option<Id>,
@@ -19,10 +25,17 @@ impl<T> Default for Tabs<T> {
 }
 
 impl<T> Tabs<T> {
-    pub fn open(&mut self, value: T) -> Id {
+    pub fn open(&mut self, value: T, placement: Placement) -> Id {
         let id = Id(self.next);
         self.next += 1;
-        self.items.push((id, value));
+        let position = match placement {
+            Placement::End => self.items.len(),
+            Placement::AfterActive => self
+                .active
+                .and_then(|active| self.index(active))
+                .map_or(self.items.len(), |index| index + 1),
+        };
+        self.items.insert(position, (id, value));
         self.active = Some(id);
         id
     }

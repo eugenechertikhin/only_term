@@ -1,10 +1,10 @@
 //! Панель табов и её команды. Индексы используются только для горячих клавиш.
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, vec2};
-use tabs::Id;
+use tabs::{Id, Placement};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
-    New,
+    New(Placement),
     Close(Id),
     Activate(Id),
     Number(usize),
@@ -116,7 +116,7 @@ impl Bar {
             Rect::from_min_size(egui::pos2(right, bar.top()), vec2(HEIGHT, HEIGHT))
         };
         if button(ui, control(), "+", if ru { "Новый таб" } else { "New tab" }) {
-            action = Some(Command::New);
+            action = Some(Command::New(Placement::End));
         }
         if arrows {
             if button(

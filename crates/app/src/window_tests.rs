@@ -19,7 +19,7 @@ fn window_sessions_have_independent_directories_sizes_and_lifetimes() {
     session.resize(Size::new(96, 20, 8, 16)).unwrap();
     session.write(b"unset HISTFILE; cd /; stty size\r").unwrap();
     wait_for(session, "20 96");
-    first.open(&ctx).unwrap();
+    first.command(&ctx, Command::New(Placement::End));
     assert_eq!(first.tabs.iter().count(), 2);
 
     let mut config = config;
