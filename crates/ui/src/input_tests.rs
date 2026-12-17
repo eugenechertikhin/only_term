@@ -59,3 +59,57 @@ fn cursor_keys_follow_terminal_mode() {
     assert_eq!(encode(&events, false), b"\x1b[A\x1b[D");
     assert_eq!(encode(&events, true), b"\x1bOA\x1bOD");
 }
+
+#[test]
+fn modified_down_uses_csi_in_both_cursor_modes() {
+    use Modifiers as M;
+    for (mods, expected) in [
+        (M::SHIFT, b"\x1b[1;2B"),
+        (M::ALT, b"\x1b[1;3B"),
+        (M::SHIFT | M::ALT, b"\x1b[1;4B"),
+        (M::CTRL, b"\x1b[1;5B"),
+        (M::CTRL | M::SHIFT, b"\x1b[1;6B"),
+        (M::CTRL | M::ALT, b"\x1b[1;7B"),
+        (M::CTRL | M::ALT | M::SHIFT, b"\x1b[1;8B"),
+    ] {
+        for mode in [false, true] {
+            assert_eq!(encode(&[press(Key::ArrowDown, mods)], mode), expected);
+        }
+    }
+}
+
+#[test]
+fn special_keys_preserve_modifiers_and_plain_sequences() {
+    for (key, plain, shifted) in [
+        (Key::Home, "[H", "[1;2H"),
+        (Key::End, "[F", "[1;2F"),
+        (Key::Insert, "[2~", "[2;2~"),
+        (Key::Delete, "[3~", "[3;2~"),
+        (Key::PageUp, "[5~", "[5;2~"),
+        (Key::PageDown, "[6~", "[6;2~"),
+        (Key::F1, "OP", "[1;2P"),
+        (Key::F2, "OQ", "[1;2Q"),
+        (Key::F3, "OR", "[1;2R"),
+        (Key::F4, "OS", "[1;2S"),
+        (Key::F5, "[15~", "[15;2~"),
+        (Key::F6, "[17~", "[17;2~"),
+        (Key::F7, "[18~", "[18;2~"),
+        (Key::F8, "[19~", "[19;2~"),
+        (Key::F9, "[20~", "[20;2~"),
+        (Key::F10, "[21~", "[21;2~"),
+        (Key::F11, "[23~", "[23;2~"),
+        (Key::F12, "[24~", "[24;2~"),
+    ] {
+        for (mods, expected) in [(Modifiers::NONE, plain), (Modifiers::SHIFT, shifted)] {
+            assert_eq!(
+                encode(&[press(key, mods)], false),
+                format!("\x1b{expected}").as_bytes(),
+                "{key:?}"
+            );
+        }
+    }
+    assert_eq!(
+        encode(&[press(Key::Tab, Modifiers::SHIFT)], false),
+        b"\x1b[Z"
+    );
+}

@@ -28,31 +28,58 @@ pub fn encode(events: &[Event], application_cursor: bool) -> Vec<u8> {
                     Key::Tab if modifiers.shift => "\x1b[Z",
                     Key::Tab => "\t",
                     Key::Escape => "\x1b",
-                    Key::Delete => "\x1b[3~",
-                    Key::Insert => "\x1b[2~",
-                    Key::PageUp => "\x1b[5~",
-                    Key::PageDown => "\x1b[6~",
-                    Key::ArrowUp => "A",
-                    Key::ArrowDown => "B",
-                    Key::ArrowRight => "C",
-                    Key::ArrowLeft => "D",
-                    Key::Home => "H",
-                    Key::End => "F",
-                    _ => continue,
+                    _ => {
+                        special_key(&mut bytes, *key, *modifiers, application_cursor);
+                        continue;
+                    }
                 };
-                if sequence.as_bytes()[0].is_ascii_uppercase() {
-                    bytes.extend_from_slice(if application_cursor {
-                        b"\x1bO"
-                    } else {
-                        b"\x1b["
-                    });
-                }
                 bytes.extend(sequence.as_bytes());
             }
             _ => {}
         }
     }
     bytes
+}
+
+fn special_key(bytes: &mut Vec<u8>, key: Key, mods: egui::Modifiers, application_cursor: bool) {
+    let (parameter, suffix, ss3): (&[u8], u8, bool) = match key {
+        Key::ArrowUp => (b"1", b'A', application_cursor),
+        Key::ArrowDown => (b"1", b'B', application_cursor),
+        Key::ArrowRight => (b"1", b'C', application_cursor),
+        Key::ArrowLeft => (b"1", b'D', application_cursor),
+        Key::Home => (b"1", b'H', application_cursor),
+        Key::End => (b"1", b'F', application_cursor),
+        Key::F1 => (b"1", b'P', true),
+        Key::F2 => (b"1", b'Q', true),
+        Key::F3 => (b"1", b'R', true),
+        Key::F4 => (b"1", b'S', true),
+        Key::Insert => (b"2", b'~', false),
+        Key::Delete => (b"3", b'~', false),
+        Key::PageUp => (b"5", b'~', false),
+        Key::PageDown => (b"6", b'~', false),
+        Key::F5 => (b"15", b'~', false),
+        Key::F6 => (b"17", b'~', false),
+        Key::F7 => (b"18", b'~', false),
+        Key::F8 => (b"19", b'~', false),
+        Key::F9 => (b"20", b'~', false),
+        Key::F10 => (b"21", b'~', false),
+        Key::F11 => (b"23", b'~', false),
+        Key::F12 => (b"24", b'~', false),
+        _ => return,
+    };
+    // xterm кодирует модификаторы как 1 + Shift + 2×Alt + 4×Ctrl.
+    let mask = u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
+    if mask != 0 {
+        bytes.extend_from_slice(b"\x1b[");
+        bytes.extend_from_slice(parameter);
+        bytes.extend([b';', b'1' + mask]);
+    } else {
+        bytes.extend_from_slice(if ss3 { b"\x1bO" } else { b"\x1b[" });
+        if suffix == b'~' {
+            bytes.extend_from_slice(parameter);
+        }
+    }
+    bytes.push(suffix);
 }
 
 enum Action {

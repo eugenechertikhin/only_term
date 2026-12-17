@@ -15,10 +15,7 @@ fn main() -> ExitCode {
         ["check"] => check(),
         ["check", "windows"] => check_windows(),
         ["build", options @ ..] => build(options),
-        ["version"] => {
-            version();
-            Ok(())
-        }
+        ["version"] => version(),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -108,8 +105,9 @@ fn build(options: &[&str]) -> TaskResult {
     cargo(&build_args(options)?)
 }
 
-fn version() {
+fn version() -> TaskResult {
     println!("{}", env!("CARGO_PKG_VERSION"));
+    Ok(())
 }
 
 #[cfg(test)]
