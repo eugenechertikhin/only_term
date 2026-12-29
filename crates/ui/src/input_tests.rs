@@ -113,3 +113,44 @@ fn special_keys_preserve_modifiers_and_plain_sequences() {
         b"\x1b[Z"
     );
 }
+
+#[test]
+fn ctrl_close_bracket_sends_group_separator() {
+    let events = [press(Key::CloseBracket, Modifiers::CTRL)];
+    for mode in [false, true] {
+        assert!(matches!(
+            actions(&Default::default(), &events, mode).as_slice(),
+            [Action::Write(bytes)] if bytes == b"\x1d"
+        ));
+    }
+}
+
+#[test]
+fn ctrl_punctuation_encodes_ascii_controls() {
+    let ctrl = Modifiers::CTRL;
+    let shifted = ctrl | Modifiers::SHIFT;
+    for (key, mods, byte) in [
+        (Key::OpenBracket, ctrl, 0x1b),
+        (Key::Backslash, ctrl, 0x1c),
+        (Key::CloseBracket, ctrl, 0x1d),
+        (Key::Num6, shifted, 0x1e),
+        (Key::Minus, shifted, 0x1f),
+        (Key::Num2, shifted, 0x00),
+        (Key::Questionmark, shifted, 0x7f),
+        (Key::Slash, shifted, 0x7f),
+        (Key::Space, ctrl, 0x00),
+    ] {
+        assert_eq!(encode(&[press(key, mods)], false), [byte], "{key:?}");
+    }
+}
+
+#[test]
+fn bracket_text_and_application_shortcuts_are_unchanged() {
+    let events = [
+        press(Key::CloseBracket, Modifiers::NONE),
+        Event::Text("]".into()),
+        press(Key::CloseBracket, Modifiers::CTRL | Modifiers::ALT),
+        press(Key::CloseBracket, Modifiers::MAC_CMD | Modifiers::SHIFT),
+    ];
+    assert_eq!(encode(&events, false), b"]");
+}

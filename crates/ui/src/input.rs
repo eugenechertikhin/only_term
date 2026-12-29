@@ -11,16 +11,12 @@ pub fn encode(events: &[Event], application_cursor: bool) -> Vec<u8> {
                 modifiers,
                 ..
             } if !modifiers.mac_cmd => {
-                if modifiers.ctrl && !modifiers.alt {
-                    let name = key.name().as_bytes();
-                    if let [letter @ b'A'..=b'Z'] = name {
-                        bytes.push(letter - b'A' + 1);
-                        continue;
-                    }
-                    if *key == Key::Space {
-                        bytes.push(0);
-                        continue;
-                    }
+                if modifiers.ctrl
+                    && !modifiers.alt
+                    && let Some(byte) = control_byte(*key, modifiers.shift)
+                {
+                    bytes.push(byte);
+                    continue;
                 }
                 let sequence = match key {
                     Key::Enter => "\r",
@@ -39,6 +35,25 @@ pub fn encode(events: &[Event], application_cursor: bool) -> Vec<u8> {
         }
     }
     bytes
+}
+
+fn control_byte(key: Key, shift: bool) -> Option<u8> {
+    match key {
+        Key::Space => Some(0),
+        Key::OpenBracket => Some(0x1b),
+        Key::Backslash => Some(0x1c),
+        Key::CloseBracket => Some(0x1d),
+        Key::Questionmark => Some(0x7f),
+        // Для символов без отдельного Key egui передаёт физическую клавишу.
+        Key::Num2 if shift => Some(0),     // @
+        Key::Num6 if shift => Some(0x1e),  // ^
+        Key::Minus if shift => Some(0x1f), // _
+        Key::Slash if shift => Some(0x7f), // ?
+        _ => match key.name().as_bytes() {
+            [letter @ b'A'..=b'Z'] => Some(letter - b'A' + 1),
+            _ => None,
+        },
+    }
 }
 
 fn special_key(bytes: &mut Vec<u8>, key: Key, mods: egui::Modifiers, application_cursor: bool) {
